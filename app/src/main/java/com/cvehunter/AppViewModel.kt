@@ -1,0 +1,344 @@
+package com.cvehunter
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.cvehunter.capture.PcapPacket
+import com.cvehunter.capture.PcapParser
+import com.cvehunter.cve.CveDatabase
+import com.cvehunter.cve.CveMatcher
+import com.cvehunter.discover.RootNeighborScanner
+import com.cvehunter.discover.UdpDiscovery
+import com.cvehunter.exploit.ExploitEngine
+import com.cvehunter.exploit.GattFuzzer
+import com.cvehunter.exploit.TcpFuzz
+import com.cvehunter.exploit.TermuxBridge
+import com.cvehunter.model.*
+import com.cvehunter.probe.BannerGrabber
+import com.cvehunter.report.HtmlReport
+import com.cvehunter.root.RootExploits
+import com.cvehunter.root.RootMitm
+import com.cvehunter.root.RootShell
+import com.cvehunter.scan.BluetoothScanner
+import com.cvehunter.scan.NetworkSweep
+import com.cvehunter.scan.WifiScanner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val _devices = MutableStateFlow<Map<String, DiscoveredDevice>>(emptyMap())
+    val devices: StateFlow<Map<String, DiscoveredDevice>> = _devices
+
+    private val _log = MutableStateFlow<List<String>>(emptyList())
+    val log: StateFlow<List<String>> = _log
+
+    private val _packets = MutableStateFlow<List<PcapPacket>>(emptyList())
+    val packets: StateFlow<List<PcapPacket>> = _packets
+
+    private val _results = MutableStateFlow<List<ExploitResult>>(emptyList())
+    val results: StateFlow<List<ExploitResult>> = _results
+
+    private val db: List<CveEntry> = CveDatabase.load(app)
+    private val termux = TermuxBridge(app)
+    private val engine = ExploitEngine(termux)
+    private val wifiScanner = WifiScanner(app)
+    private val btScanner = BluetoothScanner(app)
+
+    private var lastPcap: java.io.File? = null
+
+    init { autoCheckDbUpdate() }
+
+    private fun log(msg: String) {
+        _log.value = listOf(msg) + _log.value.take(199)
+    }
+
+    private fun upsert(d: DiscoveredDevice) {
+        val cur = _devices.value.toMutableMap()
+        cur[d.id] = cur[d.id]?.copy(
+            name = cur[d.id]?.name ?: d.name,
+            extra = cur[d.id]?.extra ?: d.extra
+        ) ?: d
+        _devices.value = cur
+    }
+
+    // ---------- Scans ----------
+
+    fun scanWifi() = viewModelScope.launch {
+        log("Wi-Fi scan started…")
+        wifiScanner.scan { aps ->
+            aps.forEach { ap ->
+                wifiScanner.toDevices(ap).forEach { d ->
+                    val existing = _devices.value[d.id]
+                    if (existing != null) {
+                        // keep matches, refresh capabilities/extra
+                        existing.extra = d.extra
+                        existing.matchedCves.clear()
+                        existing.matchedCves.addAll(CveMatcher.match(existing, CveDatabase.all()))
+                        upsert(existing)
+                    } else {
+                        d.matchedCves.addAll(CveMatcher.match(d, CveDatabase.all()))
+                        upsert(d)
+                    }
+                }
+            }
+            log("Wi-Fi: ${aps.size} access points")
+        }
+    }
+
+    fun scanBluetooth() = viewModelScope.launch {
+        log("Bluetooth scan started…")
+        val started = btScanner.start { d ->
+            upsert(d)
+        }
+        log(if (started) "Bluetooth: discovering (leave this screen open ~20 s)" else
+            "Bluetooth unavailable or disabled")
+        kotlinx.coroutines.delay(20_000)
+        btScanner.stop()
+        // match after discovery so names are populated
+        _devices.value.values.forEach { d ->
+            if (d.kind == DeviceKind.BLUETOOTH) {
+                d.matchedCves.clear()
+                d.matchedCves.addAll(CveMatcher.match(d, CveDatabase.all()))
+            }
+        }
+        val copy = _devices.value
+        _devices.value = copy
+        log("Bluetooth scan finished (${_devices.value.values.count { it.kind == DeviceKind.BLUETOOTH }} devices)")
+    }
+
+    fun sweepSubnet() = viewModelScope.launch {
+        val subnet = NetworkSweep.localSubnet(getApplication())
+        if (subnet == null) { log("Not connected to a Wi-Fi network"); return@launch }
+        log("Sweeping $subnet.0/24 …")
+        NetworkSweep.sweep(subnet) { host ->
+            log("$host up — fingerprinting…")
+            val d = DiscoveredDevice(id = "ip:$host", name = null, address = host,
+                kind = DeviceKind.IP_HOST)
+            d.services.addAll(BannerGrabber.grab(host))
+            d.matchedCves.addAll(CveMatcher.match(d, CveDatabase.all()))
+            upsert(d)
+            log("$host done — services: ${d.services.map { it.port }.ifEmpty { listOf("filtered") }}")
+        }
+        log("Sweep complete")
+    }
+
+    fun discoverAll() = viewModelScope.launch {
+        val subnet = NetworkSweep.localSubnet(getApplication())
+        log("Multi-protocol discovery: SSDP/mDNS/NBNS/IPv6 …")
+        val app = withContext(Dispatchers.IO) { UdpDiscovery.discover() }
+        app.forEach { (ip, hint) ->
+            val existing = _devices.value["ip:$ip"]
+            if (existing != null) {
+                existing.extra = "UDP discovery: $hint"
+                upsert(existing)
+            } else {
+                upsert(DiscoveredDevice(id = "ip:$ip", name = null, address = ip,
+                    kind = DeviceKind.IP_HOST, extra = "UDP discovery: $hint"))
+            }
+            log("$ip responded: $hint")
+        }
+        if (app.isEmpty()) log("No SSDP/mDNS responses")
+        if (RootShell.check() && subnet != null) {
+            log("Root discovery (nmap broadcast + IPv6) …")
+            val root = withContext(Dispatchers.IO) { RootNeighborScanner.discoverAll(subnet) }
+            log("Root discovery:\n${root.trim().take(600)}")
+        }
+    }
+
+    fun fingerprint(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        if (d.kind == DeviceKind.IP_HOST) {
+            d.services.clear()
+            d.services.addAll(BannerGrabber.grab(d.address))
+        }
+        d.matchedCves.clear()
+        d.matchedCves.addAll(CveMatcher.match(d, CveDatabase.all()))
+        upsert(d)
+        log("Fingerprint ${d.name ?: d.address}: ${d.matchedCves.size} CVE matches")
+    }
+
+    fun exploit(id: String, match: CveMatch) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        log("Exploiting ${d.name ?: d.address} → ${match.cve.id} …")
+        val r = engine.run(d, match)
+        _results.value = _results.value + r
+        log(if (r.success) "✔ ${r.cveId} @ ${r.device}: ${r.outcome}"
+            else "✘ ${r.cveId} @ ${r.device}: ${r.outcome}")
+    }
+
+    // ---------- Fuzzing ----------
+
+    fun fuzzTcp(id: String, port: Int) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        log("Fuzzing ${d.address}:$port …")
+        val findings = withContext(Dispatchers.IO) {
+            TcpFuzz.fuzz(d.address, port) { msg -> log(msg) }
+        }
+        if (findings.isEmpty()) log("No crashes — service is sturdy")
+        else findings.forEach { log("FINDING [${it.payload}] ${it.reaction}") }
+    }
+
+    fun fuzzBle(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        @Suppress("DEPRECATION")
+        val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+        val bt = runCatching {
+            adapter?.getRemoteDevice(d.address)
+        }.getOrNull()
+        if (bt == null) { log("BLE device not available"); return@launch }
+        log("GATT fuzz ${d.address} …")
+        val findings = GattFuzzer.enumerateAndFuzz(getApplication(), bt) { msg -> log(msg) }
+        if (findings.isEmpty()) log("No GATT crashes")
+        else findings.forEach { log("GATT FINDING [${it.payload}] ${it.charUuid.take(8)}: ${it.reaction}") }
+    }
+
+    // ---------- Root actions ----------
+
+    fun deauthDevice(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        log("Enabling monitor mode…")
+        log(withContext(Dispatchers.IO) { RootExploits.enableMonitorMode() }.trim())
+        log(withContext(Dispatchers.IO) { RootExploits.deauth(d.address, channel = null) })
+    }
+
+    fun arpSpoofDevice(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        log("ARP spoof ${d.address} for 60s …")
+        log(withContext(Dispatchers.IO) {
+            RootExploits.arpSpoof(d.address, RootExploits.wifiIface())
+        })
+    }
+
+    fun injectionCheck() = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        log("Injection test on mon0 …")
+        log(withContext(Dispatchers.IO) { RootExploits.enableMonitorMode().trim() })
+        log(withContext(Dispatchers.IO) {
+            com.cvehunter.exploit.WifiAttacks.injectionCheck()
+        }.trim())
+    }
+
+    fun pmkidCapture(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        if (d.kind != DeviceKind.WIFI) { log("PMKID capture needs a Wi-Fi AP"); return@launch }
+        log("PMKID capture on ${d.address} (25s) …")
+        log(withContext(Dispatchers.IO) {
+            RootExploits.enableMonitorMode().trim() + "\n" +
+                com.cvehunter.exploit.WifiAttacks.pmkidCapture(d.address)
+        })
+    }
+
+    // ---------- CVE DB OTA ----------
+
+    fun checkDbUpdate(force: Boolean = false) = viewModelScope.launch {
+        val r = withContext(Dispatchers.IO) {
+            CveDatabase.checkAndUpdate(getApplication(), force = force)
+        }
+        log("CVE DB: " + when (r) {
+            is CveDatabase.UpdateResult.Updated ->
+                "updated v${r.from} -> v${r.to} (${r.entries} entries)"
+            is CveDatabase.UpdateResult.UpToDate -> "up to date (v${r.version})"
+            is CveDatabase.UpdateResult.Failed -> "update failed: ${r.reason}"
+        })
+        if (r is CveDatabase.UpdateResult.Updated) rematchAll()
+    }
+
+    /** Throttled auto-check: at most once per 24 h, silently skipped on failure. */
+    fun autoCheckDbUpdate() {
+        val prefs = getApplication<Application>()
+            .getSharedPreferences("cvehunter", Context.MODE_PRIVATE)
+        val last = prefs.getLong("db_check_ms", 0)
+        if (System.currentTimeMillis() - last < 24 * 3600_000L) return
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                CveDatabase.checkAndUpdate(getApplication())
+            }
+            if (r is CveDatabase.UpdateResult.Updated) {
+                log("CVE DB: auto-updated to v${r.to} (${r.entries} entries)")
+                rematchAll()
+            } else if (r is CveDatabase.UpdateResult.UpToDate) {
+                log("CVE DB: v${r.version} up to date")
+            }
+            prefs.edit().putLong("db_check_ms", System.currentTimeMillis()).apply()
+        }
+    }
+
+    private fun rematchAll() {
+        val dbNow = CveDatabase.all()
+        _devices.value.values.forEach { d ->
+            d.matchedCves.clear()
+            d.matchedCves.addAll(CveMatcher.match(d, dbNow))
+        }
+        val copy = _devices.value
+        _devices.value = copy
+    }
+
+    // ---------- Capture / MITM / Report ----------
+
+    fun captureAndShow(seconds: Int = 15) = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        val app = getApplication<Application>()
+        val dir = app.getExternalFilesDir(null) ?: app.filesDir
+        val iface = withContext(Dispatchers.IO) { RootExploits.wifiIface() }
+        log("Capturing ${seconds}s on $iface …")
+        val out = withContext(Dispatchers.IO) {
+            RootExploits.capture(iface, null, seconds, dir.absolutePath)
+        }
+        log(out)
+        lastPcap = dir.listFiles { f -> f.name.startsWith("cvehunter_") && f.name.endsWith(".pcap") }
+            ?.maxByOrNull { it.lastModified() }
+        lastPcap?.let { f ->
+            _packets.value = withContext(Dispatchers.IO) {
+                runCatching { PcapParser.parse(f) }
+                    .getOrElse { t -> log("pcap parse error: ${t.message}"); emptyList() }
+            }
+            log("Parsed ${_packets.value.size} packets from ${f.name}")
+        } ?: log("No pcap file found in ${dir.absolutePath}")
+    }
+
+    fun startMitm() = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        val out = withContext(Dispatchers.IO) {
+            RootMitm.start() + "\n" + RootMitm.redirectInboundDns()
+        }
+        log(out)
+    }
+
+    fun mitmLog() = viewModelScope.launch {
+        val tail = withContext(Dispatchers.IO) { RootMitm.tailLog() }
+        log("DNS queries:\n${tail.trim().ifEmpty { "(none yet)" }}")
+    }
+
+    fun stopMitm() = viewModelScope.launch {
+        withContext(Dispatchers.IO) { RootMitm.stop() }
+        log("MITM stopped")
+    }
+
+    fun shareReport(ctx: Context) = viewModelScope.launch {
+        val html = withContext(Dispatchers.IO) {
+            HtmlReport.build(_devices.value.values.toList(), _results.value, _log.value)
+        }
+        val file = withContext(Dispatchers.IO) { HtmlReport.save(ctx, html) }
+        runCatching {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/html"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "CveHunter report")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(Intent.createChooser(send, "Share report"))
+        }.onFailure { log("Share failed: ${it.message}") }
+        log("Report: ${file.absolutePath}")
+    }
+}
