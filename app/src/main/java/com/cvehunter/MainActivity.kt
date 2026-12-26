@@ -2,8 +2,6 @@ package com.cvehunter
 
 import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -17,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +37,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Asks the user to confirm they own or may test the target. */
+typealias AskScope = (String, () -> Unit) -> Unit
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(vm: AppViewModel = viewModel()) {
@@ -45,10 +47,15 @@ fun MainScreen(vm: AppViewModel = viewModel()) {
     val log by vm.log.collectAsState()
     val packets by vm.packets.collectAsState()
     val busy by vm.busy.collectAsState()
+    val notice by vm.notice.collectAsState()
+    val adapters by vm.adapters.collectAsState()
+    val wordlist by vm.wordlist.collectAsState()
     val ctx = LocalContext.current
     var tab by remember { mutableStateOf(0) }
     var mitmOn by remember { mutableStateOf(false) }
     var isRoot by remember { mutableStateOf<Boolean?>(null) }
+    var pending by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val askScope: AskScope = { what, action -> pending = what to action }
 
     val permissions = buildList {
         add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -57,6 +64,7 @@ fun MainScreen(vm: AppViewModel = viewModel()) {
             add(Manifest.permission.NEARBY_WIFI_DEVICES)
             add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.BLUETOOTH_CONNECT)
+            add(Manifest.permission.POST_NOTIFICATIONS)
         }
     }.toTypedArray()
 
@@ -68,6 +76,21 @@ fun MainScreen(vm: AppViewModel = viewModel()) {
         isRoot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { RootShell.check() }
     }
 
+    pending?.let { p ->
+        AlertDialog(
+            onDismissRequest = { pending = null },
+            title = { Text("Permission check") },
+            text = {
+                Text("About to run: ${p.first}\n\nDo you own this target, or do you have permission to test it? " +
+                    "Run attacks only on networks and devices you are allowed to test.")
+            },
+            confirmButton = {
+                TextButton(onClick = { pending = null; p.second() }) { Text("I have permission — run") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } }
+        )
+    }
+
     Scaffold(topBar = { TopAppBar(title = { Text("CveHunter") }) }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().padding(8.dp)) {
             TabRow(selectedTabIndex = tab) {
@@ -76,18 +99,46 @@ fun MainScreen(vm: AppViewModel = viewModel()) {
                     text = { Text("CVE search (${CveDatabase.all().size})") })
             }
             Spacer(Modifier.height(6.dp))
+
+            if (notice != null) {
+                Card(
+                    Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(notice ?: "", style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.dismissNotice() }) { Text("OK") }
+                    }
+                }
+            }
+
             if (busy != null) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LinearProgressIndicator(Modifier.weight(1f))
+                    Button(
+                        onClick = { vm.panicStop() },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) { Text("STOP") }
+                }
                 Text("Working: $busy", style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
             }
 
+            Text(adapters, style = MaterialTheme.typography.labelSmall)
+            Text(wordlist, style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(4.dp))
+
             if (tab == 0) {
-                DevicesPane(vm, devices, packets, ctx, mitmOn, isRoot,
+                DevicesPane(vm, devices, packets, ctx, mitmOn, isRoot, askScope,
                     onToggleMitm = { mitmOn = !mitmOn })
             } else {
-                CveSearchPane(vm)
+                CveSearchPane(vm, askScope)
             }
 
             HorizontalDivider()
@@ -109,8 +160,13 @@ private fun DevicesPane(
     ctx: Context,
     mitmOn: Boolean,
     isRoot: Boolean?,
+    askScope: AskScope,
     onToggleMitm: () -> Unit
 ) {
+    val wordlistPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.setWordlist(uri)
+    }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -120,6 +176,11 @@ private fun DevicesPane(
             Button(onClick = { vm.scanBluetooth() }) { Text("Scan BT") }
             Button(onClick = { vm.sweepSubnet() }) { Text("Sweep /24") }
             Button(onClick = { vm.discoverAll() }) { Text("Discover all") }
+            Button(
+                onClick = { vm.panicStop() },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+            ) { Text("STOP") }
+            OutlinedButton(onClick = { wordlistPicker.launch(arrayOf("*/*")) }) { Text("Wordlist") }
         }
         Spacer(Modifier.height(4.dp))
         Row(
@@ -128,18 +189,46 @@ private fun DevicesPane(
         ) {
             Button(onClick = { vm.captureAndShow() }) { Text("Capture 15s") }
             Button(onClick = {
-                if (mitmOn) vm.stopMitm() else vm.startMitm()
-                onToggleMitm()
+                if (mitmOn) {
+                    vm.stopMitm()
+                    onToggleMitm()
+                } else {
+                    askScope("DNS MITM (dnsmasq on :53)") {
+                        vm.startMitm()
+                        onToggleMitm()
+                    }
+                }
             }) { Text(if (mitmOn) "Stop MITM" else "DNS MITM") }
             OutlinedButton(onClick = { vm.mitmLog() }) { Text("MITM log") }
             OutlinedButton(onClick = { vm.shareReport(ctx) }) { Text("Report") }
+            OutlinedButton(onClick = { vm.shareLog(ctx) }) { Text("Share log") }
+            OutlinedButton(onClick = { vm.shareJson(ctx) }) { Text("JSON") }
+            OutlinedButton(onClick = { vm.shareCsv(ctx) }) { Text("CSV") }
             OutlinedButton(onClick = { vm.checkDbUpdate(force = true) }) { Text("Update DB") }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             OutlinedButton(onClick = { vm.injectionCheck() }) { Text("Check injection") }
             OutlinedButton(onClick = { vm.toolReport() }) { Text("Tools") }
             OutlinedButton(onClick = { vm.checkCapabilities() }) { Text("Capabilities") }
             OutlinedButton(onClick = { vm.setupAdapters() }) { Text("Adapters") }
             OutlinedButton(onClick = { vm.esp32Scan() }) { Text("ESP32 scan") }
             OutlinedButton(onClick = { vm.setupExploits() }) { Text("Setup exploits") }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(onClick = { vm.hackrfInfo() }) { Text("HackRF info") }
+            OutlinedButton(onClick = { vm.hackrfSweep(0) }) { Text("HackRF 2.4G") }
+            OutlinedButton(onClick = { vm.hackrfSweep(1) }) { Text("HackRF 5G") }
+            OutlinedButton(onClick = { vm.hackrfSweep(2) }) { Text("HackRF 433") }
+            OutlinedButton(onClick = { vm.hackrfCaptureRx(433) }) { Text("HackRF RX 433") }
+            OutlinedButton(onClick = { vm.refreshAdapters(); vm.refreshWordlist() }) { Text("Refresh") }
         }
         Spacer(Modifier.height(4.dp))
 
@@ -152,7 +241,7 @@ private fun DevicesPane(
 
         LazyColumn(Modifier.weight(1f)) {
             items(devices.values.toList(), key = { it.id }) { d ->
-                DeviceRow(d, vm, isRoot)
+                DeviceRow(d, vm, isRoot, askScope)
             }
             if (packets.isNotEmpty()) {
                 item {
@@ -165,195 +254,5 @@ private fun DevicesPane(
                 }
             }
         }
-    }
-}
-
-@Composable
-fun DeviceRow(d: DiscoveredDevice, vm: AppViewModel, isRoot: Boolean? = null) {
-    var expanded by remember { mutableStateOf(false) }
-    val busy by vm.busy.collectAsState()
-    // Root state comes from the one IO check in MainScreen; never run su on the UI thread here.
-    val root = isRoot == true
-    Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Column(Modifier.padding(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(Modifier.weight(1f)) {
-                    Text(d.name ?: "(${d.kind} device)", style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold)
-                    Text("${d.kind} · ${d.address}${d.extra?.let { " — $it" } ?: ""}",
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                TextButton(onClick = { expanded = !expanded }) {
-                    Text(if (d.matchedCves.isEmpty()) "Inspect" else "${d.matchedCves.size} CVE")
-                }
-            }
-            if (expanded) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    TextButton(onClick = { vm.fingerprint(d.id) }) { Text("Fingerprint") }
-                    if (root) {
-                        if (d.kind == DeviceKind.WIFI || d.kind == DeviceKind.IP_HOST) {
-                            OutlinedButton(onClick = { vm.deauthDevice(d.id) }) { Text("Deauth") }
-                            OutlinedButton(onClick = { vm.arpSpoofDevice(d.id) }) { Text("ARP spoof") }
-                        }
-                        if (d.kind == DeviceKind.WIFI) {
-                            OutlinedButton(onClick = { vm.pmkidCapture(d.id) }) { Text("PMKID") }
-                            OutlinedButton(onClick = { vm.startEvilTwin(d.id) }) { Text("Evil twin") }
-                            OutlinedButton(onClick = { vm.stopEvilTwin() }) { Text("Stop AP") }
-                        }
-                    }
-                    if (d.kind == DeviceKind.IP_HOST) {
-                        OutlinedButton(onClick = { vm.fuzzTcp(d.id, 80) }) { Text("Fuzz :80") }
-                        OutlinedButton(onClick = { vm.fuzzTcp(d.id, 445) }) { Text("Fuzz :445") }
-                    }
-                    if (d.kind == DeviceKind.BLUETOOTH) {
-                        OutlinedButton(onClick = { vm.sdpDump(d.id) }) { Text("SDP dump") }
-                        OutlinedButton(onClick = { vm.pairAudit(d.id) }) { Text("Pair audit") }
-                    }
-                    if (d.kind == DeviceKind.BLUETOOTH && d.extra?.contains("ble") == true) {
-                        OutlinedButton(onClick = { vm.fuzzBle(d.id) }) { Text("Fuzz GATT") }
-                    }
-                }
-                d.services.forEach { s ->
-                    Text("  :${s.port} ${s.protocol} — ${s.banner.take(80)}",
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                d.matchedCves.take(12).forEach { m ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f)) {
-                            Text("${m.cve.id} · ${m.cve.alias} [${m.cve.severity}]",
-                                style = MaterialTheme.typography.bodyMedium)
-                            Text(m.evidence, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Button(onClick = { vm.exploit(d.id, m) }, enabled = busy == null) {
-                            Text(m.cve.severity.take(1))
-                        }
-                    }
-                }
-                if (d.matchedCves.size > 12) {
-                    Text("… and ${d.matchedCves.size - 12} more — use the CVE search tab to hunt a specific CVE.",
-                        style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun CveSearchPane(vm: AppViewModel) {
-    val all = remember { CveDatabase.all() }
-    var query by remember { mutableStateOf("") }
-    var surface by remember { mutableStateOf("all") }
-    var sev by remember { mutableStateOf("ALL") }
-    val ctx = LocalContext.current
-
-    val filtered = remember(query, surface, sev) {
-        val q = query.trim()
-        all.filter { c ->
-            (surface == "all" || c.surface == surface) &&
-                (sev == "ALL" || c.severity == sev) &&
-                (q.isEmpty() || listOf(c.id, c.alias, c.description, c.service, c.exploitId, c.surface)
-                    .any { it.contains(q, ignoreCase = true) })
-        }
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Search CVE id, name or keyword") },
-            singleLine = true
-        )
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("all" to "All", "wifi" to "Wi-Fi", "bluetooth" to "Bluetooth",
-                "ble" to "BLE", "network" to "Network").forEach { (k, label) ->
-                FilterChip(selected = surface == k, onClick = { surface = k }, label = { Text(label) })
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("ALL", "CRITICAL", "HIGH", "MEDIUM", "INFO").forEach { s ->
-                FilterChip(selected = sev == s, onClick = { sev = s }, label = { Text(s) })
-            }
-        }
-        Text("${filtered.size} of ${all.size} entries shown — tap Exploit to run its attack on every matching scanned device",
-            style = MaterialTheme.typography.labelSmall)
-
-        if (filtered.isEmpty()) {
-            Text("No entry in the local database matches \"${query.trim()}\".",
-                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
-            val cveLike = Regex("CVE-\\d{4}-\\d+", RegexOption.IGNORE_CASE).find(query)?.value?.uppercase()
-            if (cveLike != null) {
-                OutlinedButton(onClick = { openNvd(ctx, cveLike) },
-                    modifier = Modifier.padding(top = 4.dp)) { Text("Open $cveLike on NVD") }
-            }
-        }
-
-        LazyColumn(Modifier.weight(1f)) {
-            items(filtered, key = { it.id }) { c -> CveCard(c, vm) }
-        }
-    }
-}
-
-@Composable
-fun CveCard(c: CveEntry, vm: AppViewModel) {
-    var open by remember { mutableStateOf(false) }
-    val ctx = LocalContext.current
-    val busy by vm.busy.collectAsState()
-    Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Column(Modifier.padding(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(Modifier.weight(1f)) {
-                    Text(c.id, fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.titleSmall)
-                    Text(c.alias, style = MaterialTheme.typography.bodyMedium)
-                }
-                TextButton(onClick = { open = !open }) { Text(if (open) "Less" else "More") }
-            }
-            Text("${c.severity} · ${c.surface} · ${capLabel(c.capability)}",
-                style = MaterialTheme.typography.bodySmall)
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Button(onClick = { vm.hunt(c) }, enabled = busy == null) { Text(if (busy != null) "Running…" else "Exploit") }
-                OutlinedButton(onClick = { openNvd(ctx, c.id) }) { Text("NVD") }
-            }
-            if (open) {
-                Text(c.description, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 4.dp))
-                Text("Probe: ${c.exploitId} · match: ${c.service}",
-                    style = MaterialTheme.typography.labelSmall)
-            }
-        }
-    }
-}
-
-private fun capLabel(cap: String): String = when (cap) {
-    "probe" -> "live probe from phone"
-    "capture" -> "capture + analyze (root)"
-    "tool" -> "Kali/NetHunter tool + probe"
-    "selfcheck" -> "phone stack self-check"
-    else -> "info only"
-}
-
-private fun openNvd(ctx: Context, id: String) {
-    val url = if (id.startsWith("CVE-")) {
-        "https://nvd.nist.gov/vuln/detail/$id"
-    } else {
-        "https://nvd.nist.gov/vuln/search/results?query=${Uri.encode(id)}"
-    }
-    runCatching {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 }
