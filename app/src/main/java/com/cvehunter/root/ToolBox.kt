@@ -58,6 +58,13 @@ object ToolBox {
         return "chroot $root ${p.removePrefix(root)}"
     }
 
+    /** Shell command for a tool by name: installed path, chroot-wrapped if it lives in Kali. Null if missing. */
+    fun cmd(binary: String): String? {
+        val p = path(binary) ?: return null
+        val root = CHROOTS.firstOrNull { p.startsWith("$it/") } ?: return p
+        return "chroot $root ${p.removePrefix(root)}"
+    }
+
     /** Run iw with args from Android bins, NetHunter/Termux, or the Kali chroot. */
     fun iw(args: String, timeoutSec: Int = 8): String = RootShell.exec("${iwCmd()} $args 2>&1", timeoutSec)
 

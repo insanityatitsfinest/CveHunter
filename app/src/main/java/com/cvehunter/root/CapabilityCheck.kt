@@ -80,11 +80,14 @@ object CapabilityCheck {
                 injNote = "aireplay-ng not installed — injection not tested"
             } else {
                 RootExploits.enableMonitorMode()
-                val out = RootShell.exec("timeout 15s aireplay-ng --test mon0 2>&1 | tail -4", 22)
+                val ap = ToolBox.cmd("aireplay-ng")
+                val out = if (ap == null) "" else RootShell.exec("$ap --test mon0 2>&1", 32)
+                    .replace(Regex("\\[timeout after \\d+s]"), "").trim()
+                RootShell.exec("pkill aireplay-ng 2>/dev/null", 4)
                 RootExploits.disableMonitorMode()
                 injection = out.contains("Injection is working", true) || out.contains("30/30")
                 injNote = if (injection) "aireplay-ng --test mon0: Injection is working"
-                else "aireplay-ng --test mon0: ${out.trim().lines().lastOrNull { it.isNotBlank() } ?: "no output"}"
+                else "aireplay-ng --test mon0: ${out.lines().firstOrNull { it.isNotBlank() }?.trim() ?: "no output"}"
             }
         } else injNote = "skipped: no USB Wi-Fi adapter — internal chip is not used for monitor mode (can crash the phone)"
         sb.append("Monitor mode usable: ${yn(monitorCap || devs.contains("type monitor"))}\n")
