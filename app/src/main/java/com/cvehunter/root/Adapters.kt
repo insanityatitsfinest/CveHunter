@@ -90,6 +90,8 @@ object Adapters {
 
     /** Bring one Wi-Fi adapter into monitor mode as mon0 and remember it for the app attacks. */
     fun activateWifi(iface: String): String {
+        if (!isUsb("/sys/class/net/$iface/device"))
+            return "Wi-Fi $iface is the internal chip — not used for monitor mode. ${RootExploits.INTERNAL_WIFI_WARNING}\n"
         RootShell.exec("rfkill unblock wifi 2>/dev/null; ip link set $iface up 2>&1", 8)
         RootShell.exec("iw dev mon0 del 2>/dev/null", 5)
         val out = RootShell.exec(
@@ -135,13 +137,13 @@ object Adapters {
         }
         val externalWifi = capsList.filter { it.usb }
         val bestWifi = externalWifi.firstOrNull { it.monitor } ?: externalWifi.firstOrNull()
-            ?: capsList.firstOrNull { it.monitor }
         if (bestWifi != null) {
-            sb.append("Selecting Wi-Fi ${bestWifi.iface}${if (bestWifi.usb) " (external USB)" else " (internal)"} for monitor mode…\n")
+            sb.append("Selecting external USB Wi-Fi ${bestWifi.iface} for monitor mode…\n")
             sb.append(activateWifi(bestWifi.iface))
         } else {
-            sb.append("No Wi-Fi adapter with monitor mode found. Attach a USB Wi-Fi adapter (Atheros AR9271, Ralink RT5370, " +
-                "MediaTek MT7612U/MT76x0U, Realtek RTL8812AU) with OTG, then tap 'Adapters' again.\n")
+            sb.append("No USB Wi-Fi adapter found. Monitor mode, injection and AP mode are blocked on the internal chip " +
+                "because they can crash the whole phone. Attach a USB OTG Wi-Fi adapter (Atheros AR9271, Ralink RT5370, " +
+                "MediaTek MT7612U/MT76x0U, Realtek RTL8812AU), then tap 'Adapters' again.\n")
         }
 
         // ---- Bluetooth ----
