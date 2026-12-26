@@ -5,7 +5,7 @@ import android.util.Base64
 
 /**
  * Installs and runs the PoC tools that turn checks into real exploitation:
- * bundled hid_inject.py (CVE-2023-45866) and cloned dragonslayer / fragattacks / reblog.
+ * bundled hid_inject.py (CVE-2023-45866) and the cloned dragonslayer / fragattacks repos.
  * Blocking; call from Dispatchers.IO. Needs root.
  */
 object PocInstaller {
@@ -21,7 +21,11 @@ object PocInstaller {
         CHROOTS.firstOrNull { RootShell.exec("test -x $it/usr/bin/python3 && echo yes", 5).contains("yes") }
             ?: CHROOTS.firstOrNull { RootShell.exec("test -d $it/usr/bin && echo yes", 5).contains("yes") }
 
-    private fun writeText(path: String, text: String): Boolean {
+    /** Chroot that contains [hostPath], or null when the path is on the Android side. */
+    fun chrootOf(hostPath: String): String? = CHROOTS.firstOrNull { hostPath.startsWith("$it/") }
+
+    /** Write text to a host path with root (mkdir -p + base64 decode). */
+    fun writeText(path: String, text: String): Boolean {
         val b64 = Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         RootShell.exec("mkdir -p ${path.substringBeforeLast('/')} && echo '$b64' | base64 -d > $path && chmod 644 $path", 10)
         return RootShell.exec("test -s $path && echo ok", 5).contains("ok")
@@ -65,36 +69,23 @@ object PocInstaller {
         return null
     }
 
-    /** Runs a found script/binary as root with a timeout. .py files run under python3. */
-    fun runPath(path: String, args: String, timeoutSec: Int = 40): String {
-        val root = CHROOTS.firstOrNull { path.startsWith("$it/") }
-        val isPy = path.endsWith(".py")
-        val rel = if (root != null) "/" + path.removePrefix("$root/") else path
-        val cmd = when {
-            root != null && isPy -> "chroot $root /usr/bin/python3 $rel $args 2>&1"
-            root != null -> "chroot $root /usr/bin/timeout ${timeoutSec}s $rel $args 2>&1"
-            isPy -> "timeout ${timeoutSec}s python3 $rel $args 2>&1"
-            else -> "timeout ${timeoutSec}s $rel $args 2>&1"
+    /** Runs [cmd] with the working directory set to [hostDir] (wrapped in chroot when the dir is in a chroot). */
+    fun runShell(hostDir: String, cmd: String, timeoutSec: Int = 60): String {
+        val root = chrootOf(hostDir)
+        return if (root != null) {
+            val inner = "/" + hostDir.removePrefix(root).trimStart('/')
+            RootShell.exec("chroot $root /bin/sh -c 'cd $inner && $cmd' 2>&1", timeoutSec)
+        } else {
+            RootShell.exec("cd $hostDir && $cmd 2>&1", timeoutSec)
         }
-        return RootShell.exec(cmd, timeoutSec + 15)
-    }
-
-    /** Runs a cloned Python PoC by file name, e.g. "fragattack.py". Null if not installed. */
-    fun runTool(name: String, args: String, timeoutSec: Int = 40): String? {
-        val p = find(name) ?: return null
-        val root = CHROOTS.firstOrNull { p.startsWith("$it/") }
-        val script = if (root != null) PyScript(root, "/" + p.removePrefix("$root/"), p)
-        else PyScript(null, p, p)
-        return runPython(script, args, timeoutSec)
     }
 
     private val REPOS = listOf(
         "dragonslayer" to "https://github.com/vanhoefm/dragonslayer.git",
-        "fragattacks" to "https://github.com/vanhoefm/fragattacks.git",
-        "reblog" to "https://github.com/skysafe/reblog.git"
+        "fragattacks" to "https://github.com/vanhoefm/fragattacks.git"
     )
 
-    /** Clones the PoC repositories into the chroot /opt/cvehunter (or /data/local/tmp/cvehunter/repos). */
+    /** Clones the PoC repositories into the chroot /opt/cvehunter (or /data/local/tmp/cvehunter/repos) and builds dragonslayer. */
     fun setup(ctx: Context): String {
         val sb = StringBuilder()
         RootShell.exec("mkdir -p $HOST_WORK", 5)
@@ -110,13 +101,26 @@ object PocInstaller {
             val hostDir = if (root != null) "$root$toolDir" else toolDir
             if (RootShell.exec("test -d $hostDir/.git && echo yes", 5).contains("yes")) {
                 sb.append("$name: already installed\n")
-                continue
+            } else {
+                val out = ToolBox.run("git", "clone --depth 1 $url $toolDir", 120)
+                val ok = RootShell.exec("test -d $hostDir/.git && echo yes", 5).contains("yes")
+                sb.append(if (ok) "$name: installed -> $hostDir\n"
+                else "$name: clone failed: ${out?.trim()?.lines()?.lastOrNull()?.take(160)}\n")
             }
-            val out = ToolBox.run("git", "clone --depth 1 $url $toolDir", 120)
-            val ok = RootShell.exec("test -d $hostDir/.git && echo yes", 5).contains("yes")
-            sb.append(if (ok) "$name: installed -> $hostDir\n"
-            else "$name: clone failed: ${out?.trim()?.lines()?.lastOrNull()?.take(160)}\n")
+            if (name == "dragonslayer") sb.append(buildDragonslayer(hostDir))
         }
         return sb.toString()
+    }
+
+    /** dragonslayer needs its modified wpa_supplicant/hostapd compiled: cd dragonslayer && ./build.sh */
+    fun buildDragonslayer(repoDir: String): String {
+        val binary = "$repoDir/wpa_supplicant/wpa_supplicant"
+        val bin = RootShell.exec("test -x $binary && echo yes", 5)
+        if (bin.contains("yes")) return "dragonslayer: build present\n"
+        if (!RootShell.exec("test -d $repoDir/dragonslayer && echo yes", 5).contains("yes")) return "dragonslayer: source missing\n"
+        val out = runShell(repoDir, "./build.sh 2>&1 | tail -5", 240)
+        val ok = RootShell.exec("test -x $binary && echo yes", 5).contains("yes")
+        return if (ok) "dragonslayer: build OK\n"
+        else "dragonslayer: build failed (need: apt install libnl-3-dev libnl-genl-3-dev pkg-config libssl-dev net-tools libdbus-1-dev gcc make): ${out.trim().lines().lastOrNull()?.take(160)}\n"
     }
 }
