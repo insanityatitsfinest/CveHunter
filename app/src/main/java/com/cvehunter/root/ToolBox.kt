@@ -1,0 +1,78 @@
+package com.cvehunter.root
+
+/**
+ * Finds security tools installed on a rooted OnePlus 8 Pro running a NetHunter kernel:
+ * NetHunter terminal (nhterm), Termux, and the Kali chroot at /data/local/nhsystem.
+ */
+object ToolBox {
+
+    private val CHROOTS = listOf("/data/local/nhsystem/kali-arm64", "/data/local/nhsystem/kali-armhf")
+
+    private val DIRS = listOf(
+        "/data/data/com.offsec.nhterm/files/usr/bin",
+        "/data/data/com.termux/files/usr/bin",
+        "/system/bin", "/system/xbin", "/vendor/bin", "/sbin"
+    ) + CHROOTS.flatMap { listOf("$it/usr/bin", "$it/usr/sbin", "$it/bin", "$it/sbin") }
+
+    @Volatile private var bins: Map<String, String>? = null
+
+    /** Lists executables in every known bin dir. Blocking; needs root to read chroot dirs. */
+    fun refresh(): Map<String, String> = synchronized(this) {
+        val map = LinkedHashMap<String, String>()
+        for (d in DIRS) {
+            val out = RootShell.exec("ls -1 $d 2>/dev/null", 8)
+            out.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.forEach { n ->
+                if (!map.containsKey(n)) map[n] = "$d/$n"
+            }
+        }
+        bins = map
+        map
+    }
+
+    private fun map(): Map<String, String> = bins ?: refresh()
+
+    fun path(name: String): String? = map()[name]
+    fun has(name: String): Boolean = path(name) != null
+
+    /** Run a tool by name. Kali chroot binaries are wrapped with chroot. Returns null if not installed. */
+    fun run(binary: String, args: String, timeoutSec: Int = 30): String? {
+        val p = path(binary) ?: return null
+        val root = CHROOTS.firstOrNull { p.startsWith("$it/") }
+        val cmd = if (root != null) {
+            "chroot $root /usr/bin/$binary $args 2>&1 || chroot $root /bin/$binary $args 2>&1"
+        } else {
+            "$p $args 2>&1"
+        }
+        return RootShell.exec(cmd, timeoutSec)
+    }
+
+    /** Human-readable availability report for the app log. */
+    fun report(): String {
+        val m = refresh()
+        if (m.isEmpty()) return "No tools found (root required to read NetHunter/Termux dirs)"
+        val groups = linkedMapOf(
+            "Wi-Fi" to listOf(
+                "aireplay-ng", "airodump-ng", "aircrack-ng", "hcxdumptool", "hcxpcapngtool",
+                "hashcat", "reaver", "hostapd", "hostapd-mana", "eaphammer", "dragonslayer",
+                "fragattack.py", "iw", "tcpdump", "arpspoof"
+            ),
+            "Bluetooth" to listOf(
+                "hciconfig", "hcitool", "sdptool", "l2ping", "btmon", "bluetoothctl",
+                "bluetoothd", "gatttool", "btvirt"
+            ),
+            "Network" to listOf("nmap", "dnsmasq")
+        )
+        val sb = StringBuilder()
+        for ((g, tools) in groups) {
+            val have = tools.filter { m.containsKey(it) }
+            val miss = tools.filter { !m.containsKey(it) }
+            sb.append("$g: have [${have.joinToString(", ").ifEmpty { "-" }}]")
+            if (miss.isNotEmpty()) sb.append(" missing [${miss.joinToString(", ")}]")
+            sb.append("\n")
+        }
+        val chroot = CHROOTS.firstOrNull { m.values.any { p -> p.startsWith("$it/") } }
+        sb.append("Dirs scanned: NetHunter terminal, Termux, system bins")
+        if (chroot != null) sb.append(", Kali chroot $chroot")
+        return sb.toString()
+    }
+}
