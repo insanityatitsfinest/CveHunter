@@ -34,9 +34,13 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
   writes `hid_inject.py`, clones `dragonslayer` + `fragattacks` into the chroot, and builds dragonslayer.
 - **Adapters button**: finds external radios and sets them up: USB OTG Wi-Fi adapters (driver, monitor/AP/5 GHz
   caps), USB Bluetooth controllers (`hciconfig up`), and an ESP32 board with Marauder firmware on a USB serial
-  port (`/dev/ttyUSB*` or `/dev/ttyACM*`, 115200 baud). It brings the best Wi-Fi adapter up as `mon0`, selects it
-  (all Wi-Fi attacks then use it through `RootExploits.wifiIface()`), saves the selections, and reports the result.
-  **ESP32 scan** sends `scanap` + `listap` to the ESP32 Marauder and prints the AP list.
+  port (`/dev/ttyUSB*` or `/dev/ttyACM*`, 115200 baud). It brings an external USB Wi-Fi adapter up as `mon0`, selects
+  it (all Wi-Fi attacks then use it through `RootExploits.monitorSafeIface()`), saves the selections, and reports the
+  result. **ESP32 scan** sends `scanap` + `listap` to the ESP32 Marauder and prints the AP list.
+- **Internal Wi-Fi guard**: monitor mode, frame injection and AP mode are refused on the internal Wi-Fi chip, because
+  this crashed the whole phone (kernel/driver bug). Those attacks return `STOPPED: the internal Wi-Fi chip can crash
+  the whole phone...` until a USB OTG Wi-Fi adapter is attached and selected with **Adapters**. Capture and ARP spoof
+  keep using the interface with the default route (`RootExploits.managedIface()`).
 - **Progress banner**: while an exploit, hunt or tool runs, a progress bar and a `Working: <task> (Ns)` line show
   under the tabs with elapsed seconds; Exploit buttons are disabled until the task finishes. Only one long task runs
   at a time (extra taps log `Busy: ...`). Errors are caught and logged instead of closing the app.
@@ -144,12 +148,17 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Built with Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.20. Run on a physical device (emulators have no radios).
 
+GitHub Actions (`.github/workflows/release-apk.yml`) runs on every push to `main` that changes app code:
+`gradle assembleDebug`, then it creates a new release `v0.1.<run_number>` with `CveHunter-v0.1.<run_number>.apk`
+attached and marked as latest. The APK is also saved as a workflow artifact.
+
 ## OnePlus 8 Pro (NetHunter kernel + Magisk) setup
 
 1. Magisk: `su -c id` must return `uid=0`. Grant root to CveHunter when Magisk asks.
-2. NetHunter kernel gives the internal Wi-Fi chip monitor mode + injection. The app checks this via
-   **Check injection** (`aireplay-ng --test mon0`). An external USB adapter (OTG) is more reliable
-   for injection and for Bluetooth HCI tools.
+2. The NetHunter kernel may advertise monitor mode + injection on the internal Wi-Fi chip, but using
+   it crashed the whole OnePlus 8 Pro (kernel/driver bug). The app therefore blocks monitor mode,
+   injection and AP mode on the internal chip. Attach a USB OTG Wi-Fi adapter, tap **Adapters**, then
+   check with **Capabilities** and **Check injection**.
 3. Install tools in the NetHunter terminal / Kali chroot (or Termux):
    `apt install aircrack-ng hcxtools hcxdumptool hashcat reaver hostapd dnsmasq nmap dsniff tcpdump bluez bluez-tools btmon openssl`
    Rogue AP tools: `hostapd-mana` or `eaphammer`. Dragonslayer build deps:
@@ -189,7 +198,7 @@ Bump `"version"` in each changed file. Malformed files are rejected; unknown `ex
 - BlueBorne/BleedingTooth/BadBluetooth/BlueFrag still stop at L2CAP reachability; the crafted kernel payload is not
   shipped. Kr00k and FragAttacks capture and guide (zero-key decryption and the fragattack suite are manual).
 - BrakTooth, SweynTooth Link Layer, KNOB, BIAS and BLURtooth need modified controller firmware or a dedicated radio.
-- Active Wi-Fi attacks need monitor-mode injection; verify with **Check injection** first.
+- Active Wi-Fi attacks need a USB OTG Wi-Fi adapter with monitor-mode injection; the internal chip is blocked (it can crash the whole phone).
 - KRACK and FragAttacks testers need modified Linux drivers; on the phone the app captures and
   guides, the full test suite runs best in the Kali chroot with a supported USB adapter.
 - `hid_inject.py` follows HIDP for boot keyboards, but the SkySafe advisory has no public PoC script;
