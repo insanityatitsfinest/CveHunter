@@ -22,6 +22,7 @@ import com.cvehunter.report.HtmlReport
 import com.cvehunter.root.RootExploits
 import com.cvehunter.root.RootMitm
 import com.cvehunter.root.RootShell
+import com.cvehunter.root.ToolBox
 import com.cvehunter.scan.BluetoothScanner
 import com.cvehunter.scan.NetworkSweep
 import com.cvehunter.scan.WifiScanner
@@ -47,7 +48,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val db: List<CveEntry> = CveDatabase.load(app)
     private val termux = TermuxBridge(app)
-    private val engine = ExploitEngine(termux)
+    private val engine = ExploitEngine(termux, app)
     private val wifiScanner = WifiScanner(app)
     private val btScanner = BluetoothScanner(app)
 
@@ -171,6 +172,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _results.value = _results.value + r
         log(if (r.success) "✔ ${r.cveId} @ ${r.device}: ${r.outcome}"
             else "✘ ${r.cveId} @ ${r.device}: ${r.outcome}")
+    }
+
+    // ---------- CVE hunt + tools ----------
+
+    /** Run one CVE entry's probe against every scanned device that matches its service. */
+    fun hunt(entry: CveEntry) = viewModelScope.launch {
+        val targets = _devices.value.values.filter { CveMatcher.matchesEntry(it, entry) }
+        if (targets.isEmpty()) {
+            log("Hunt ${entry.id}: no scanned device matches service '${entry.service}'. Run Scan Wi-Fi / Scan BT / Sweep first.")
+            return@launch
+        }
+        log("Hunt ${entry.id} on ${targets.size} device(s) …")
+        for (d in targets) {
+            log("→ ${d.name ?: d.address} (${d.kind})")
+            val r = engine.run(d, CveMatch(entry, "hunt"))
+            _results.value = _results.value + r
+            log((if (r.success) "✔ " else "· ") + "${r.cveId} @ ${r.device}: ${r.outcome.take(400)}")
+        }
+        log("Hunt ${entry.id} finished")
+    }
+
+    fun toolReport() = viewModelScope.launch {
+        log("Checking NetHunter/Termux tools …")
+        val report = withContext(Dispatchers.IO) { ToolBox.report() }
+        log("Tools:\n$report")
     }
 
     // ---------- Fuzzing ----------
