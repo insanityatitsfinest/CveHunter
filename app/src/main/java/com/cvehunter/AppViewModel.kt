@@ -303,7 +303,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!RootShell.check()) { log("Root unavailable"); return@launch }
         log("ARP spoof ${d.address} for 60s …")
         log(withContext(Dispatchers.IO) {
-            RootExploits.arpSpoof(d.address, RootExploits.wifiIface())
+            RootExploits.arpSpoof(d.address, RootExploits.managedIface())
         })
     }
 
@@ -407,7 +407,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!RootShell.check()) { log("Root unavailable"); return@launch }
         val app = getApplication<Application>()
         val dir = app.getExternalFilesDir(null) ?: app.filesDir
-        val iface = withContext(Dispatchers.IO) { RootExploits.wifiIface() }
+        val iface = withContext(Dispatchers.IO) { RootExploits.managedIface() }
         log("Capturing ${seconds}s on $iface …")
         val out = withContext(Dispatchers.IO) {
             RootExploits.capture(iface, null, seconds, dir.absolutePath)
