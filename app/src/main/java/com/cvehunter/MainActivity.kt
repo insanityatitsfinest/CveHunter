@@ -129,6 +129,7 @@ private fun DevicesPane(
             OutlinedButton(onClick = { vm.checkDbUpdate(force = true) }) { Text("Update DB") }
             OutlinedButton(onClick = { vm.injectionCheck() }) { Text("Check injection") }
             OutlinedButton(onClick = { vm.toolReport() }) { Text("Tools") }
+            OutlinedButton(onClick = { vm.checkCapabilities() }) { Text("Capabilities") }
             OutlinedButton(onClick = { vm.setupExploits() }) { Text("Setup exploits") }
         }
         Spacer(Modifier.height(4.dp))
