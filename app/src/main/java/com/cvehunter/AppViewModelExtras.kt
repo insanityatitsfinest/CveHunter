@@ -115,7 +115,7 @@ fun AppViewModel.deauthDevice(id: String) = launchTask("Deauth ${_devices.value[
     if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
     val pf = withContext(Dispatchers.IO) { WifiAttacks.preflight() }
     log(pf.text)
-    if (!pf.ok) return@launchTask
+    if (!pf.ok) { _notice.value = pf.text.trim().take(400); return@launchTask }
     log(withContext(Dispatchers.IO) { RootExploits.deauth(d.address, channel = null) })
 }
 
@@ -150,7 +150,9 @@ fun AppViewModel.startEvilTwin(id: String) = launchTask("Evil twin for ${_device
     if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
     if (d.kind != DeviceKind.WIFI) { log("Evil twin needs a Wi-Fi AP"); return@launchTask }
     log("Starting evil twin for ${d.name ?: d.address} …")
-    log(withContext(Dispatchers.IO) { WifiAttacks.evilTwin(d.name ?: "FreeWiFi") })
+    val out = withContext(Dispatchers.IO) { WifiAttacks.evilTwin(d.name ?: "FreeWiFi") }
+    log(out)
+    alertIfBlocked(out)
 }
 
 fun AppViewModel.stopEvilTwin() = viewModelScope.launch {
@@ -161,14 +163,18 @@ fun AppViewModel.stopEvilTwin() = viewModelScope.launch {
 
 fun AppViewModel.injectionCheck() = launchTask("Pre-flight check: adapter, mon0, injection") {
     if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
-    log(withContext(Dispatchers.IO) { WifiAttacks.injectionCheck() })
+    val out = withContext(Dispatchers.IO) { WifiAttacks.injectionCheck() }
+    log(out)
+    alertIfBlocked(out)
 }
 
 fun AppViewModel.pmkidCapture(id: String) = launchTask("PMKID capture on ${_devices.value[id]?.address ?: id} (25s + pre-flight)") {
     val d = _devices.value[id] ?: return@launchTask
     if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
     if (d.kind != DeviceKind.WIFI) { log("PMKID capture needs a Wi-Fi AP"); return@launchTask }
-    log(withContext(Dispatchers.IO) { WifiAttacks.pmkidCapture(d.address) })
+    val out = withContext(Dispatchers.IO) { WifiAttacks.pmkidCapture(d.address) }
+    log(out)
+    alertIfBlocked(out)
 }
 
 // ---------- Exports / share ----------
