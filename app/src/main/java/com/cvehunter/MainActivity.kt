@@ -188,11 +188,17 @@ fun DeviceRow(d: DiscoveredDevice, vm: AppViewModel) {
                         }
                         if (d.kind == DeviceKind.WIFI) {
                             OutlinedButton(onClick = { vm.pmkidCapture(d.id) }) { Text("PMKID") }
+                            OutlinedButton(onClick = { vm.startEvilTwin(d.id) }) { Text("Evil twin") }
+                            OutlinedButton(onClick = { vm.stopEvilTwin() }) { Text("Stop AP") }
                         }
                     }
                     if (d.kind == DeviceKind.IP_HOST) {
                         OutlinedButton(onClick = { vm.fuzzTcp(d.id, 80) }) { Text("Fuzz :80") }
                         OutlinedButton(onClick = { vm.fuzzTcp(d.id, 445) }) { Text("Fuzz :445") }
+                    }
+                    if (d.kind == DeviceKind.BLUETOOTH) {
+                        OutlinedButton(onClick = { vm.sdpDump(d.id) }) { Text("SDP dump") }
+                        OutlinedButton(onClick = { vm.pairAudit(d.id) }) { Text("Pair audit") }
                     }
                     if (d.kind == DeviceKind.BLUETOOTH && d.extra?.contains("ble") == true) {
                         OutlinedButton(onClick = { vm.fuzzBle(d.id) }) { Text("Fuzz GATT") }
