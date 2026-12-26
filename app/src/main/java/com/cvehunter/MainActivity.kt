@@ -44,6 +44,7 @@ fun MainScreen(vm: AppViewModel = viewModel()) {
     val devices by vm.devices.collectAsState()
     val log by vm.log.collectAsState()
     val packets by vm.packets.collectAsState()
+    val busy by vm.busy.collectAsState()
     val ctx = LocalContext.current
     var tab by remember { mutableStateOf(0) }
     var mitmOn by remember { mutableStateOf(false) }
@@ -75,6 +76,12 @@ fun MainScreen(vm: AppViewModel = viewModel()) {
                     text = { Text("CVE search (${CveDatabase.all().size})") })
             }
             Spacer(Modifier.height(6.dp))
+            if (busy != null) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Working: $busy", style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+            }
 
             if (tab == 0) {
                 DevicesPane(vm, devices, packets, ctx, mitmOn, isRoot,
@@ -145,7 +152,7 @@ private fun DevicesPane(
 
         LazyColumn(Modifier.weight(1f)) {
             items(devices.values.toList(), key = { it.id }) { d ->
-                DeviceRow(d, vm)
+                DeviceRow(d, vm, isRoot)
             }
             if (packets.isNotEmpty()) {
                 item {
@@ -162,9 +169,11 @@ private fun DevicesPane(
 }
 
 @Composable
-fun DeviceRow(d: DiscoveredDevice, vm: AppViewModel) {
+fun DeviceRow(d: DiscoveredDevice, vm: AppViewModel, isRoot: Boolean? = null) {
     var expanded by remember { mutableStateOf(false) }
-    val root = remember { RootShell.check() }
+    val busy by vm.busy.collectAsState()
+    // Root state comes from the one IO check in MainScreen; never run su on the UI thread here.
+    val root = isRoot == true
     Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Column(Modifier.padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -219,7 +228,7 @@ fun DeviceRow(d: DiscoveredDevice, vm: AppViewModel) {
                                 style = MaterialTheme.typography.bodyMedium)
                             Text(m.evidence, style = MaterialTheme.typography.bodySmall)
                         }
-                        Button(onClick = { vm.exploit(d.id, m) }) {
+                        Button(onClick = { vm.exploit(d.id, m) }, enabled = busy == null) {
                             Text(m.cve.severity.take(1))
                         }
                     }
@@ -300,6 +309,7 @@ fun CveSearchPane(vm: AppViewModel) {
 fun CveCard(c: CveEntry, vm: AppViewModel) {
     var open by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
+    val busy by vm.busy.collectAsState()
     Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Column(Modifier.padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -316,7 +326,7 @@ fun CveCard(c: CveEntry, vm: AppViewModel) {
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(onClick = { vm.hunt(c) }) { Text("Exploit") }
+                Button(onClick = { vm.hunt(c) }, enabled = busy == null) { Text(if (busy != null) "Running…" else "Exploit") }
                 OutlinedButton(onClick = { openNvd(ctx, c.id) }) { Text("NVD") }
             }
             if (open) {
