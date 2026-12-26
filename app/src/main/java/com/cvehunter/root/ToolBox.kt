@@ -8,6 +8,16 @@ object ToolBox {
 
     private val CHROOTS = listOf("/data/local/nhsystem/kali-arm64", "/data/local/nhsystem/kali-armhf")
 
+    /** Where iw may live: Android bins, NetHunter/Termux, or the Kali chroot. */
+    private val IW_PATHS = listOf(
+        "/system/bin/iw", "/system/xbin/iw", "/vendor/bin/iw", "/sbin/iw",
+        "/data/data/com.offsec.nhterm/files/usr/bin/iw",
+        "/data/data/com.termux/files/usr/bin/iw",
+        "/data/local/nhsystem/kali-arm64/usr/sbin/iw", "/data/local/nhsystem/kali-arm64/usr/bin/iw",
+        "/data/local/nhsystem/kali-armhf/usr/sbin/iw", "/data/local/nhsystem/kali-armhf/usr/bin/iw"
+    )
+    @Volatile private var iwPath: String? = null
+
     private val DIRS = listOf(
         "/data/data/com.offsec.nhterm/files/usr/bin",
         "/data/data/com.termux/files/usr/bin",
@@ -34,6 +44,22 @@ object ToolBox {
     /** Bin dirs first, then cloned PoC tools under the chroot /opt/cvehunter or /data/local/tmp/cvehunter. */
     fun path(name: String): String? = map()[name] ?: PocInstaller.find(name)
     fun has(name: String): Boolean = path(name) != null
+
+    /** Shell command for iw: installed path (chroot-wrapped when needed) or bare iw. */
+    fun iwCmd(): String {
+        val p = iwPath ?: run {
+            val checks = IW_PATHS.joinToString(" ") { "if [ -x $it ]; then echo $it; exit 0; fi;" }
+            val found = RootShell.exec(checks, 5).lineSequence().map { it.trim() }
+                .firstOrNull { it.startsWith("/") } ?: "iw"
+            iwPath = found
+            found
+        }
+        val root = CHROOTS.firstOrNull { p.startsWith("$it/") } ?: return p
+        return "chroot $root ${p.removePrefix(root)}"
+    }
+
+    /** Run iw with args from Android bins, NetHunter/Termux, or the Kali chroot. */
+    fun iw(args: String, timeoutSec: Int = 8): String = RootShell.exec("${iwCmd()} $args 2>&1", timeoutSec)
 
     /** Run a tool by name. Kali chroot binaries are wrapped with chroot. Returns null if not installed. */
     fun run(binary: String, args: String, timeoutSec: Int = 30): String? {
