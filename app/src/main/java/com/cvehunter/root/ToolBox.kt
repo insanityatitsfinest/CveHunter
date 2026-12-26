@@ -68,9 +68,60 @@ object ToolBox {
     /** Result of the injection test: ok=true when aireplay-ng reports working injection. */
     data class InjectionResult(val ok: Boolean, val text: String, val why: String)
 
+    private fun channelOfFreq(freq: Int): Int = when {
+        freq in 2412..2484 -> (freq - 2407) / 5
+        freq in 5000..5900 -> (freq - 5000) / 5
+        freq in 5955..7115 -> (freq - 5950) / 5
+        else -> 0
+    }
+
+    /** First BSS from a scan: BSSID, frequency, channel. */
+    private fun scanTarget(iw: String, base: String?): Triple<String, Int, Int>? {
+        var scan = RootShell.exec("$iw dev mon0 scan 2>&1", 15)
+        if (!scan.contains("BSS ") && base != null) {
+            RootShell.exec("ip link set $base down 2>&1", 5)
+            scan = RootShell.exec("$iw dev mon0 scan 2>&1", 15)
+        }
+        var bssid: String? = null
+        var freq = 0
+        for (line in scan.lineSequence()) {
+            val l = line.trim()
+            if (l.startsWith("BSS ")) {
+                if (bssid != null && freq > 0) break
+                val m = Regex("^BSS ([0-9a-fA-F:]{17})").find(l) ?: continue
+                bssid = m.groupValues[1]
+                freq = 0
+            } else if (l.startsWith("freq:") && bssid != null && freq == 0) {
+                freq = l.removePrefix("freq:").trim().substringBefore(' ').toDoubleOrNull()?.toInt() ?: 0
+            }
+        }
+        val b = bssid ?: return null
+        val ch = channelOfFreq(freq)
+        if (ch == 0) return null
+        return Triple(b, freq, ch)
+    }
+
+    /** Real injection test: send 5 deauth frames to an AP found by a scan. */
+    private fun deauthTest(iw: String, ap: String, base: String?): Pair<String, Boolean> {
+        val t = scanTarget(iw, base) ?: return "deauth test: no AP found by scan\n" to false
+        val (bssid, _, ch) = t
+        RootShell.exec("$iw dev mon0 set channel $ch 2>&1", 5)
+        val raw = RootShell.exec("$ap --deauth 5 -a $bssid mon0 2>&1", 12)
+        RootShell.exec("pkill -f '[a]ireplay-ng' 2>/dev/null", 4)
+        val out = raw.replace(Regex("\\[timeout after \\d+s]"), "").trim()
+        val sent = out.contains("deauth", true) || out.contains("Sending", true)
+        val bad = out.lines().any { l ->
+            listOf("error", "failed", "No such device", "Operation not supported", "Invalid", "not found").any { l.contains(it, true) }
+        }
+        val ok = sent && !bad
+        val head = out.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "(no output)"
+        return "deauth test ch $ch -> $bssid: ${if (ok) "SENDING OK" else "FAILED"} ($head)\n${out.take(500)}\n" to ok
+    }
+
     /**
      * Runs aireplay-ng --test mon0 on a few busy channels. The test needs an AP that answers probe
-     * requests on the current channel, so set the channel first. Returns the output of every try.
+     * requests on the current channel, so set the channel first. If probes get no answer, it runs a
+     * real injection test: scan for an AP and send 5 deauth frames to it. Returns every output.
      */
     fun injectionTest(base: String? = null, channels: List<Int> = listOf(6, 1, 11), secondsPerChannel: Int = 12): InjectionResult {
         val ap = cmd("aireplay-ng") ?: return InjectionResult(false, "", "aireplay-ng is not installed")
@@ -94,7 +145,11 @@ object ToolBox {
                 return InjectionResult(true, sb.toString().trim(), "Injection is working")
             }
         }
+        // Probe requests got no answer: send 5 real deauth frames to the first AP from a scan.
+        val (deauthOut, deauthOk) = deauthTest(iw, ap, base)
+        sb.append(deauthOut)
         if (base != null) RootShell.exec("ip link set $base up 2>&1", 5)
+        if (deauthOk) return InjectionResult(true, sb.toString().trim(), "deauth frames sent (probe requests got no answer)")
         val lines = lastOut.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains("Trying broadcast probe requests") }
         val why = lines.firstOrNull {
             it.contains("No AP", true) || it.contains("NOT working", true) || it.contains("fail", true) || it.contains("error", true)
