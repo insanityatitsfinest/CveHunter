@@ -44,6 +44,25 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
 - **Progress banner**: while an exploit, hunt or tool runs, a progress bar and a `Working: <task> (Ns)` line show
   under the tabs with elapsed seconds; Exploit buttons are disabled until the task finishes. Only one long task runs
   at a time (extra taps log `Busy: ...`). Errors are caught and logged instead of closing the app.
+- **Crash detector + persistent log**: while a task runs the app keeps a flag file; if it is still there on the
+  next start, a red banner and a log line say which task did not finish (phone crash or app kill). The log is
+  saved to `Android/data/com.cvehunter/files/logs/cvehunter.log`, restored on start, and **Share log** sends it.
+- **Foreground service + wake lock**: long tasks run in `TaskService` (low-priority notification, 30 min partial
+  wake lock), so they stay alive with the screen off. **STOP** is the panic stop: kills all attack tools,
+  removes `mon0`/`ap0` and resets routing.
+- **Wi-Fi pre-flight**: before each active Wi-Fi attack the app shows the USB adapter name, checks/creates
+  `mon0` and runs `aireplay-ng --test mon0`; a failed check stops the attack with the reason (evil twin skips
+  the injection step).
+- **Session memory**: devices and exploit results are saved to `session.json` and restored on the next start.
+- **Adapter bar**: shows the active Wi-Fi, Bluetooth, ESP32 and HackRF state. **Refresh** reads it again.
+- **Wordlist manager**: **Wordlist** picks a file, copies it to app storage and `/sdcard/cvehunter/wordlist.txt`,
+  shows lines and size; WPA cracking uses it and warns when none is set.
+- **Scope reminder**: active attacks ask first: "Do you own this target, or do you have permission to test it?"
+- **Exports**: **JSON** and **CSV** buttons share devices, services, CVE matches and results.
+- **HackRF One** (USB SDR, receive only): **Adapters** detects it (USB 1d50:6089); **HackRF info** prints
+  `hackrf_info`; **HackRF 2.4G / 5G / 433** run `hackrf_sweep` and list the strongest bins; **HackRF RX 433**
+  records 5 s of IQ at 2 MS/s into `Android/data/com.cvehunter/files/hackrf/`. It never transmits and does not
+  decode Wi-Fi frames.
 - **Capabilities button**: checks the kernel config (cfg80211/mac80211, nl80211 testmode, Bluetooth/HIDP, raw sockets,
   NAT, USB OTG), the Wi-Fi driver (`iw phy`: monitor, AP, 5/6 GHz), runs a real injection test
   (`aireplay-ng --test mon0`), lists USB devices and Bluetooth HCI controllers (`hciconfig`), and ends with a
@@ -117,14 +136,16 @@ CveHunter/
         └── java/com/cvehunter/
             ├── MainActivity.kt
             ├── AppViewModel.kt
+            ├── TaskService.kt
             ├── model/Models.kt
+            ├── store/{LogStore,SessionStore}.kt
             ├── scan/{WifiScanner,BluetoothScanner,NetworkSweep}.kt
             ├── probe/BannerGrabber.kt
             ├── cve/{CveDatabase,CveMatcher}.kt
             ├── capture/PcapParser.kt
-            ├── report/HtmlReport.kt
+            ├── report/{HtmlReport,ExportReport}.kt
             ├── discover/{UdpDiscovery,RootNeighborScanner}.kt
-            ├── root/{RootShell,RootExploits,RootMitm,ToolBox,PocInstaller,CapabilityCheck,Adapters}.kt
+            ├── root/{RootShell,RootExploits,RootMitm,ToolBox,PocInstaller,CapabilityCheck,Adapters,Wordlist,HackRf}.kt
             └── exploit/
                 ├── ExploitEngine.kt
                 ├── TermuxBridge.kt
@@ -163,6 +184,7 @@ attached and marked as latest. The APK is also saved as a workflow artifact.
    `apt install aircrack-ng hcxtools hcxdumptool hashcat reaver hostapd dnsmasq nmap dsniff tcpdump bluez bluez-tools btmon openssl`
    Rogue AP tools: `hostapd-mana` or `eaphammer`. Dragonslayer build deps:
    `apt install libnl-3-dev libnl-genl-3-dev pkg-config libssl-dev net-tools libdbus-1-dev gcc make`.
+   HackRF One (optional): `apt install hackrf`. Connect it by OTG USB with enough power (powered hub or Y-cable).
    Then tap **Setup exploits** in the app: it writes `hid_inject.py`, clones `dragonslayer` + `fragattacks`,
    and builds dragonslayer (`./build.sh`).
 4. The app finds tools in NetHunter terminal (`/data/data/com.offsec.nhterm/files/usr/bin`), Termux,
@@ -184,7 +206,9 @@ attached and marked as latest. The APK is also saved as a workflow artifact.
 4. Or tap **Inspect** on a device: fingerprint it, run probes, fuzz, root actions (Deauth, ARP spoof,
    PMKID, Evil twin / Stop AP, SDP dump, Pair audit, Fuzz GATT).
 5. **Capture 15s** -> view parsed packets. **DNS MITM** -> ARP-spoof a target -> **MITM log**.
-6. **Report** -> share the HTML report. **Update DB** -> pull the five DB files from this repo.
+6. **Report** -> share the HTML report. **JSON** / **CSV** -> share machine-readable exports. **Share log** -> send
+   the persistent log file. **Wordlist** -> pick a wordlist. **Update DB** -> pull the five DB files from this repo.
+7. **HackRF info / 2.4G / 5G / 433 / RX 433** -> check the SDR, sweep a band, or record raw IQ. **STOP** stops all tools.
 
 ## OTA database
 
@@ -199,6 +223,8 @@ Bump `"version"` in each changed file. Malformed files are rejected; unknown `ex
   shipped. Kr00k and FragAttacks capture and guide (zero-key decryption and the fragattack suite are manual).
 - BrakTooth, SweynTooth Link Layer, KNOB, BIAS and BLURtooth need modified controller firmware or a dedicated radio.
 - Active Wi-Fi attacks need a USB OTG Wi-Fi adapter with monitor-mode injection; the internal chip is blocked (it can crash the whole phone).
+- HackRF One support is receive only (info, spectrum sweep, raw IQ capture). It does not transmit, does not decode
+  Wi-Fi frames, and raw IQ files need a PC tool (GNU Radio, SDR#, inspectrum, Universal Radio Hacker) for analysis.
 - KRACK and FragAttacks testers need modified Linux drivers; on the phone the app captures and
   guides, the full test suite runs best in the Kali chroot with a supported USB adapter.
 - `hid_inject.py` follows HIDP for boot keyboards, but the SkySafe advisory has no public PoC script;
