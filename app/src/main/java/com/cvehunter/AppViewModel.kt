@@ -19,6 +19,7 @@ import com.cvehunter.exploit.TermuxBridge
 import com.cvehunter.model.*
 import com.cvehunter.probe.BannerGrabber
 import com.cvehunter.report.HtmlReport
+import com.cvehunter.root.CapabilityCheck
 import com.cvehunter.root.PocInstaller
 import com.cvehunter.root.RootExploits
 import com.cvehunter.root.RootMitm
@@ -198,6 +199,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         log("Checking NetHunter/Termux tools …")
         val report = withContext(Dispatchers.IO) { ToolBox.report() }
         log("Tools:\n$report")
+    }
+
+    /** Checks what the kernel and radios allow: monitor, injection, AP mode, Bluetooth HCI, USB OTG. */
+    fun checkCapabilities() = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable — capability check needs su"); return@launch }
+        log("Checking kernel + hardware (monitor, injection, AP, Bluetooth, USB) …")
+        log(withContext(Dispatchers.IO) { CapabilityCheck.report() })
     }
 
     /** Installs hid_inject.py, clones and builds dragonslayer, clones fragattacks. */
