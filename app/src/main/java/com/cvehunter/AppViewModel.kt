@@ -19,6 +19,7 @@ import com.cvehunter.exploit.TermuxBridge
 import com.cvehunter.model.*
 import com.cvehunter.probe.BannerGrabber
 import com.cvehunter.report.HtmlReport
+import com.cvehunter.root.PocInstaller
 import com.cvehunter.root.RootExploits
 import com.cvehunter.root.RootMitm
 import com.cvehunter.root.RootShell
@@ -176,27 +177,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- CVE hunt + tools ----------
 
-    /** Run one CVE entry's probe against every scanned device that matches its service. */
+    /** Run one CVE entry's attack against every scanned device that matches its service. */
     fun hunt(entry: CveEntry) = viewModelScope.launch {
         val targets = _devices.value.values.filter { CveMatcher.matchesEntry(it, entry) }
         if (targets.isEmpty()) {
             log("Hunt ${entry.id}: no scanned device matches service '${entry.service}'. Run Scan Wi-Fi / Scan BT / Sweep first.")
             return@launch
         }
-        log("Hunt ${entry.id} on ${targets.size} device(s) …")
+        log("Exploit ${entry.id} on ${targets.size} device(s) …")
         for (d in targets) {
             log("→ ${d.name ?: d.address} (${d.kind})")
             val r = engine.run(d, CveMatch(entry, "hunt"))
             _results.value = _results.value + r
             log((if (r.success) "✔ " else "· ") + "${r.cveId} @ ${r.device}: ${r.outcome.take(400)}")
         }
-        log("Hunt ${entry.id} finished")
+        log("Exploit ${entry.id} finished")
     }
 
     fun toolReport() = viewModelScope.launch {
         log("Checking NetHunter/Termux tools …")
         val report = withContext(Dispatchers.IO) { ToolBox.report() }
         log("Tools:\n$report")
+    }
+
+    /** Installs hid_inject.py plus the dragonslayer / fragattacks / reblog PoC repos. */
+    fun setupExploits() = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        log("Setting up exploit tools (hid_inject.py, dragonslayer, fragattacks, reblog) …")
+        val report = withContext(Dispatchers.IO) { PocInstaller.setup(getApplication()) }
+        log("Setup exploits:\n$report")
     }
 
     // ---------- Fuzzing ----------
