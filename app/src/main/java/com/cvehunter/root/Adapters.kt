@@ -15,6 +15,7 @@ object Adapters {
     private const val K_WIFI = "adapter_wifi"
     private const val K_BT = "adapter_bt"
     private const val K_ESP = "adapter_esp"
+    private const val K_MON_ORIG = "adapter_mon_orig"
     private var prefs: SharedPreferences? = null
 
     fun init(ctx: Context) {
@@ -237,22 +238,110 @@ object Adapters {
         return "ESP32 Marauder scanap (${seconds}s):\n${a.take(300)}\n\nAP list from ESP32:\n$b"
     }
 
+    /** Result of turning monitor mode on: ok=false means mon0 is not up; text says why. */
+    data class MonitorResult(val ok: Boolean, val text: String)
+
+    private fun monIsUp(iw: String, name: String): Boolean =
+        RootShell.exec("test -e /sys/class/net/$name && $iw dev $name info 2>&1 | grep -q 'type monitor' && echo yes", 5)
+            .contains("yes")
+
+    /**
+     * Turns on monitor mode as mon0 on a USB Wi-Fi adapter.
+     * Methods: add mon0 to the interface, add mon0 to the phy, or switch the adapter itself to
+     * monitor mode and rename it to mon0. Returns every step and the error text on failure.
+     */
+    fun enableMonitor(iface: String): MonitorResult {
+        if (!isUsbIface(iface))
+            return MonitorResult(false, "FAIL: $iface is not a USB Wi-Fi adapter. ${RootExploits.INTERNAL_WIFI_WARNING}")
+        val iw = ToolBox.iwCmd()
+        val sb = StringBuilder()
+        RootShell.exec("rfkill unblock wifi 2>/dev/null; rfkill unblock all 2>/dev/null", 6)
+        if (monIsUp(iw, "mon0")) {
+            prefs?.edit()?.putString(K_WIFI, iface)?.apply()
+            return MonitorResult(true, "mon0 is already up in monitor mode.\n")
+        }
+        val driver = RootShell.exec("basename \$(readlink -f /sys/class/net/$iface/device/driver 2>/dev/null) 2>/dev/null", 5).trim()
+        val phy = phyOf(iface)
+        sb.append("Adapter: $iface (driver ${driver.ifEmpty { "?" }}, phy ${phy.ifEmpty { "?" }})\n")
+        fun saveSelected(name: String) {
+            prefs?.edit()?.putString(K_WIFI, name)?.apply()
+        }
+        fun finish(how: String): MonitorResult {
+            sb.append("mon0 is up on $iface ($how).\n")
+            return MonitorResult(true, sb.toString())
+        }
+        val alreadyMon = RootShell.exec("$iw dev $iface info 2>&1 | grep -q 'type monitor' && echo yes", 5).contains("yes")
+        if (!alreadyMon) {
+            // Method 1: add mon0 on the interface, first as-is, then with the interface down.
+            RootShell.exec("$iw dev mon0 del 2>/dev/null", 5)
+            val a1 = RootShell.exec("$iw dev $iface interface add mon0 type monitor 2>&1", 10).trim()
+            if (monIsUp(iw, "mon0")) {
+                RootShell.exec("ip link set mon0 up 2>&1", 5)
+                if (monIsUp(iw, "mon0")) { saveSelected(iface); return finish("added to interface") }
+            }
+            sb.append("Add mon0 to $iface failed: ${a1.ifEmpty { "no output" }.take(160)}\n")
+            RootShell.exec("ip link set $iface down 2>&1", 5)
+            val a1b = RootShell.exec("$iw dev $iface interface add mon0 type monitor 2>&1", 10).trim()
+            RootShell.exec("ip link set mon0 up 2>&1", 5)
+            if (monIsUp(iw, "mon0")) { saveSelected(iface); return finish("added to interface with $iface down") }
+            if (a1b.isNotEmpty() && a1b != a1) sb.append("Add mon0 with $iface down failed: ${a1b.take(160)}\n")
+            // Method 2: add mon0 on the phy.
+            if (phy.isNotEmpty()) {
+                val a2 = RootShell.exec("$iw phy phy$phy interface add mon0 type monitor 2>&1", 10).trim()
+                RootShell.exec("ip link set mon0 up 2>&1", 5)
+                if (monIsUp(iw, "mon0")) { saveSelected(iface); return finish("added to phy$phy") }
+                sb.append("Add mon0 to phy$phy failed: ${a2.ifEmpty { "no output" }.take(160)}\n")
+            }
+        }
+        // Method 3: switch the adapter itself to monitor mode, then rename it to mon0.
+        val a3 = RootShell.exec("$iw dev $iface set type monitor 2>&1", 10).trim()
+        val switched = RootShell.exec("$iw dev $iface info 2>&1 | grep -q 'type monitor' && echo yes", 5).contains("yes")
+        if (switched) {
+            val ren = RootShell.exec(
+                "ip link set $iface down 2>&1; ip link set $iface name mon0 2>&1; ip link set mon0 up 2>&1", 8).trim()
+            if (monIsUp(iw, "mon0")) {
+                prefs?.edit()?.putString(K_WIFI, "mon0")?.putString(K_MON_ORIG, iface)?.apply()
+                return finish("switched $iface to monitor and renamed to mon0")
+            }
+            sb.append("Monitor mode works on $iface, but rename to mon0 failed: ${ren.ifEmpty { "no output" }.take(160)}\n")
+            RootShell.exec("$iw dev $iface set type managed 2>&1; ip link set $iface up 2>&1", 8)
+        } else {
+            sb.append("Set type monitor on $iface failed: ${a3.ifEmpty { "no output" }.take(160)}\n")
+            RootShell.exec("ip link set $iface up 2>&1", 5)
+        }
+        val phyOut = if (phy.isNotEmpty())
+            RootShell.exec("$iw phy phy$phy 2>/dev/null | grep -iE 'monitor|interface combinations' | head -3", 8).trim() else ""
+        val rf = RootShell.exec("rfkill list 2>/dev/null | head -6", 5).trim()
+        val dm = dmesgWifi()
+        sb.append("FAIL: monitor mode did not turn on for $iface (driver ${driver.ifEmpty { "?" }}).")
+        if (phyOut.isNotEmpty()) sb.append(" iw phy: ${phyOut.replace('\n', ' ').take(200)}.")
+        if (rf.isNotEmpty()) sb.append(" rfkill: ${rf.replace('\n', ' ').take(200)}.")
+        if (dm.isNotEmpty()) sb.append(" dmesg: $dm")
+        return MonitorResult(false, sb.toString())
+    }
+
+    /** Turns monitor mode off: removes mon0, or restores a renamed USB adapter to managed mode. */
+    fun disableMonitor(): String {
+        val iw = ToolBox.iwCmd()
+        val orig = prefs?.getString(K_MON_ORIG, null)
+        if (orig != null && RootShell.exec("test -e /sys/class/net/mon0 && echo yes", 4).contains("yes")) {
+            val out = RootShell.exec(
+                "ip link set mon0 down 2>&1; $iw dev mon0 set type managed 2>&1; " +
+                    "ip link set mon0 name $orig 2>&1; ip link set $orig up 2>&1", 10).trim()
+            if (RootShell.exec("test -e /sys/class/net/$orig && echo yes", 4).contains("yes")) {
+                prefs?.edit()?.remove(K_MON_ORIG)?.putString(K_WIFI, orig)?.apply()
+                return "Monitor mode off: mon0 restored to $orig (managed). ${out.take(160)}"
+            }
+        }
+        val out = RootShell.exec("$iw dev mon0 del 2>/dev/null; echo done", 6).trim()
+        prefs?.edit()?.remove(K_MON_ORIG)?.apply()
+        return "Monitor mode off: mon0 removed. $out"
+    }
+
     /** Bring one Wi-Fi adapter into monitor mode as mon0 and remember it for the app attacks. */
     fun activateWifi(iface: String): String {
-        if (!isUsbIface(iface))
-            return "Wi-Fi $iface is the internal chip — not used for monitor mode. ${RootExploits.INTERNAL_WIFI_WARNING}\n"
-        val iw = ToolBox.iwCmd()
-        RootShell.exec("rfkill unblock wifi 2>/dev/null; ip link set $iface up 2>&1", 8)
-        RootShell.exec("$iw dev mon0 del 2>/dev/null", 5)
-        val out = RootShell.exec(
-            "$iw dev $iface interface add mon0 type monitor 2>&1; ip link set mon0 up 2>&1; " +
-                "$iw dev mon0 info 2>&1 | head -4", 10).trim()
-        val ok = RootShell.exec("$iw dev mon0 info >/dev/null 2>&1 && echo yes", 4).contains("yes")
-        if (ok) {
-            prefs?.edit()?.putString(K_WIFI, iface)?.apply()
-            return "Wi-Fi adapter $iface selected, mon0 is up:\n$out\n"
-        }
-        return "Could not start monitor mode on $iface: ${out.take(200)}\n"
+        val r = enableMonitor(iface)
+        return if (r.ok) r.text + "Wi-Fi adapter selected, mon0 is up.\n" else r.text
     }
 
     /** Bring one Bluetooth controller up and remember it. */
@@ -293,21 +382,22 @@ object Adapters {
         if (loaded.isNotEmpty()) sb.append("Wi-Fi modules loaded: $loaded\n")
         var ifs = wifiIfaces()
         val usbWifi = usbWifiPresent()
+        val existingUsb = RootExploits.monitorSafeIface()
+        if (existingUsb != null && !ifs.contains(existingUsb)) ifs = ifs + existingUsb
         if (usbWifi.isNotEmpty()) {
             sb.append("USB Wi-Fi on OTG: " + usbWifi.joinToString(", ") { "${it.name} [${it.id}]" } + "\n")
-            val haveUsbIface = ifs.any { isUsbIface(it) }
+        }
+        if (usbWifi.isNotEmpty() && existingUsb == null) {
             val needed = usbWifi.flatMap { fwNeeded(it.name) }.distinct()
-            if (!haveUsbIface) {
-                val fwNote = prepareFirmware(needed)
-                if (fwNote.isNotEmpty()) sb.append(fwNote).append("\n")
-                rebindUsb(usbWifi.map { it.node })
-                ifs = wifiIfaces()
-                val stillMissing = needed.filter { !fwPresent(it) }
-                if (stillMissing.isNotEmpty()) {
-                    sb.append("MT76 firmware missing: ${stillMissing.joinToString(", ")}. " +
-                        "Put the files from linux-firmware (mediatek/) into /system/etc/firmware or /vendor/firmware, " +
-                        "or install the firmware package in the Kali chroot (/usr/lib/firmware/mediatek), then tap Adapters again.\n")
-                }
+            val fwNote = prepareFirmware(needed)
+            if (fwNote.isNotEmpty()) sb.append(fwNote).append("\n")
+            rebindUsb(usbWifi.map { it.node })
+            ifs = wifiIfaces()
+            val stillMissing = needed.filter { !fwPresent(it) }
+            if (stillMissing.isNotEmpty()) {
+                sb.append("MT76 firmware missing: ${stillMissing.joinToString(", ")}. " +
+                    "Put the files from linux-firmware (mediatek/) into /system/etc/firmware or /vendor/firmware, " +
+                    "or install the firmware package in the Kali chroot (/usr/lib/firmware/mediatek), then tap Adapters again.\n")
             }
         }
         val capsList = ifs.map { caps(it) }
