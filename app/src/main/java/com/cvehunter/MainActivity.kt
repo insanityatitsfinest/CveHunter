@@ -211,6 +211,8 @@ private fun DevicesPane(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            OutlinedButton(onClick = { vm.monitorOn() }) { Text("Monitor ON") }
+            OutlinedButton(onClick = { vm.monitorOff() }) { Text("Monitor OFF") }
             OutlinedButton(onClick = { vm.injectionCheck() }) { Text("Check injection") }
             OutlinedButton(onClick = { vm.toolReport() }) { Text("Tools") }
             OutlinedButton(onClick = { vm.checkCapabilities() }) { Text("Capabilities") }

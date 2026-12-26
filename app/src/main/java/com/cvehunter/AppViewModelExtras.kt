@@ -63,6 +63,34 @@ fun AppViewModel.panicStop() {
     }
 }
 
+// ---------- Monitor mode ----------
+
+/** Turns on monitor mode on the USB Wi-Fi adapter; shows the steps or the fail reason in the banner. */
+fun AppViewModel.monitorOn() = launchTask("Turning on Wi-Fi monitor mode (mon0)") {
+    if (!RootShell.check()) {
+        val msg = "Root unavailable — monitor mode needs su"
+        _notice.value = msg
+        log(msg)
+        return@launchTask
+    }
+    val r = withContext(Dispatchers.IO) {
+        val iface = RootExploits.monitorSafeIface()
+        if (iface == null) Adapters.MonitorResult(false,
+            "FAIL: no USB Wi-Fi adapter found. " + RootExploits.INTERNAL_WIFI_WARNING)
+        else Adapters.enableMonitor(iface)
+    }
+    log(r.text)
+    if (r.ok) log("Monitor ON: mon0 is up") else _notice.value = r.text.trim().take(400)
+    refreshAdapters()
+}
+
+/** Turns monitor mode off: removes mon0 or restores the renamed adapter. */
+fun AppViewModel.monitorOff() = launchTask("Turning off Wi-Fi monitor mode") {
+    if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
+    log(withContext(Dispatchers.IO) { Adapters.disableMonitor() })
+    refreshAdapters()
+}
+
 // ---------- HackRF One (USB SDR, receive only) ----------
 
 fun AppViewModel.hackrfInfo() = launchTask("HackRF info") {
