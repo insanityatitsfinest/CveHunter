@@ -72,10 +72,10 @@ object CapabilityCheck {
         sb.append("5 GHz band: ${yn(has5g)}, 6 GHz band: ${yn(has6g)}\n")
         if (iwPhy.isNotBlank() && modes.isNotEmpty()) sb.append("Interface modes from iw phy: ${modes.joinToString(", ")}\n")
 
-        // Real injection test: create mon0, run aireplay-ng --test, remove mon0 again.
+        // Real injection test only on a USB adapter; the internal chip can crash the whole phone.
         var injection = false
         var injNote = ""
-        if (monitorCap || devs.contains("type monitor")) {
+        if (RootExploits.monitorSafeIface() != null) {
             if (ToolBox.path("aireplay-ng") == null) {
                 injNote = "aireplay-ng not installed — injection not tested"
             } else {
@@ -86,7 +86,7 @@ object CapabilityCheck {
                 injNote = if (injection) "aireplay-ng --test mon0: Injection is working"
                 else "aireplay-ng --test mon0: ${out.trim().lines().lastOrNull { it.isNotBlank() } ?: "no output"}"
             }
-        } else injNote = "no monitor mode in driver — not tested"
+        } else injNote = "skipped: no USB Wi-Fi adapter — internal chip is not used for monitor mode (can crash the phone)"
         sb.append("Monitor mode usable: ${yn(monitorCap || devs.contains("type monitor"))}\n")
         sb.append("Frame injection works: ${yn(injection)} — $injNote\n")
 
@@ -138,7 +138,7 @@ object CapabilityCheck {
         verdict(usbBt, "External USB Bluetooth adapter attached (use for BlueZ attacks)")
         verdict(ipForward, "ARP spoof / DNS MITM (ip_forward + iptables NAT)")
         verdict(ToolBox.has("tcpdump") || cfgReadable, "Raw packet capture (needs tcpdump binary)")
-        if (!monitorCap) sb.append("Note: no monitor mode in the driver — Wi-Fi attacks need an external USB adapter.\n")
+        if (RootExploits.monitorSafeIface() == null) sb.append("Note: the internal Wi-Fi chip can crash the whole phone in monitor/injection/AP mode. Wi-Fi attacks are blocked until a USB OTG adapter is attached and selected with 'Adapters'.\n")
         if (!apCap) sb.append("Note: no AP mode in the driver — evil twin / rogue enterprise AP need an external adapter.\n")
         if (!btAccess) sb.append("Note: BlueZ cannot open the Bluetooth controller — attach a USB Bluetooth adapter or use the NetHunter BT Arsenal.\n")
         return sb.toString()
