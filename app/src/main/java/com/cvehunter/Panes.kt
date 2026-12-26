@@ -3,6 +3,7 @@ package com.cvehunter
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -10,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -91,8 +93,17 @@ fun DeviceRow(
                         style = MaterialTheme.typography.bodySmall)
                 }
                 d.matchedCves.take(12).forEach { m ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(enabled = busy == null) {
+                                askScope("Exploit ${m.cve.id} (${m.cve.alias}) on ${d.name ?: d.address}") {
+                                    vm.exploit(d.id, m)
+                                }
+                            }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Column(Modifier.weight(1f)) {
                             Text("${m.cve.id} · ${m.cve.alias} [${m.cve.severity}]",
                                 style = MaterialTheme.typography.bodyMedium)
@@ -103,7 +114,7 @@ fun DeviceRow(
                                 vm.exploit(d.id, m)
                             }
                         }, enabled = busy == null) {
-                            Text(m.cve.severity.take(1))
+                            Text("Run ${m.cve.severity.take(1)}")
                         }
                     }
                 }
@@ -184,7 +195,7 @@ fun CveCard(c: CveEntry, vm: AppViewModel, askScope: AskScope = { _, _ -> }) {
     var open by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val busy by vm.busy.collectAsState()
-    Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+    Card(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 2.dp)) {
         Column(Modifier.padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
