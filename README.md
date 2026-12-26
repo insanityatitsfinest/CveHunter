@@ -22,16 +22,16 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
 - **Root toolbox** (`su`, NetHunter terminal + Termux + Kali chroot paths on PATH): nmap NSE
   `vuln`, monitor mode, deauth, ARP spoof, tcpdump, PMKID capture, handshake crack, WPS audit,
   WEP audit (ARP replay + aircrack-ng), Kr00k deauth+capture, Dragonblood WPA3/SAE + dragonslayer
-  check, CVE-2023-52160 rogue-AP tool check, evil twin, DNS MITM.
+  run, CVE-2023-52160 rogue AP (eaphammer / hostapd-mana), evil twin, DNS MITM.
 - **Bluetooth**: BlueBorne SDP/L2CAP triage, BleedingBit l2ping ladder, generic L2CAP reachability
   ladder (BlueBorne Linux, BleedingTooth, BadBluetooth, BlueFrag), KNOB key-size watch (`btmon`),
-  HID keystroke injection for CVE-2023-45866 (`hid_inject.py`), phone stack self-check (Android
-  patch, kernel config, BlueZ version, `ClassicBondedOnly`).
+  SDP dump + pair audit buttons, HID keystroke injection for CVE-2023-45866 (`hid_inject.py`), phone
+  stack self-check (Android patch, kernel config, BlueZ version, `ClassicBondedOnly`).
 - **BLE**: GATT audit without bonding (unauthenticated read/write count, TI OAD `f000ffc0`,
   Fast Pair `FE2C`, vendor UUIDs) and GATT fuzzer with connection-loss crash oracle.
 - **Capture viewer**: in-app pcap parser. **HTML report**: share via FileProvider.
 - **Tools button**: lists which NetHunter/Termux/Kali tools are installed. **Setup exploits** button:
-  writes `hid_inject.py` and clones `dragonslayer`, `fragattacks` and `reblog` into the chroot.
+  writes `hid_inject.py`, clones `dragonslayer` + `fragattacks` into the chroot, and builds dragonslayer.
 
 ## Exploitation (what the Exploit button actually runs)
 
@@ -40,10 +40,23 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
 - **WPA/WPA2 (KRACK entries)**: PMKID capture, else deauth + 4-way handshake capture, then `hashcat -m 22000`
   (or `aircrack-ng -w`) with `/sdcard/cvehunter/wordlist.txt` or `rockyou.txt`; prints the passphrase when cracked.
 - **WEP / WPS**: ARP-replay IV capture + `aircrack-ng`; `reaver` PIN run.
-- **CVE-2023-52160**: starts a rogue enterprise AP (`eaphammer --creds` or `hostapd-mana`) and prints captured MSCHAPv2 credentials.
-- **Dragonblood (CVE-2019-9494..9499)**: checks WPA3/SAE and runs `dragonslayer` when installed.
+- **Evil twin** (button on a Wi-Fi row): adds `ap0` with `iw dev <iface> interface add ap0 type __ap` and
+  starts `hostapd` with a valid nl80211 config (`interface=ap0`, `hw_mode=g`, `channel=1`, `ssid=...`)
+  plus `dnsmasq`; **Stop AP** kills hostapd and removes ap0.
+- **CVE-2023-52160**: rogue enterprise AP. `eaphammer --cert-wizard create --self-signed --cn cvehunter` runs
+  first if no cert exists (certs live in `<eaphammer>/certs/active`, required for `--creds`), then
+  `eaphammer -i <iface> --channel 1 --auth wpa-eap --essid <SSID> --creds`; loot is read from its `loot/` dirs.
+  Fallback `hostapd-mana`: config with `mana_wpe=1`, `mana_credout=...`, a server cert + DH params from openssl,
+  and the `eap_user` file (`* PEAP,TTLS,TLS,MD5,GTC` and `"t" ... [2]`); captured creds are read from stdout
+  (`MANA EAP ... ASLEAP/HASHCAT`) and `mana.credout` (the old code grepped a file that hostapd-mana never writes).
+- **Dragonblood (CVE-2019-9494..9499)**: checks WPA3/SAE, writes `dragonslayer/client.conf` (ssid + identity,
+  default `bob`), builds dragonslayer if needed, then runs `./dragonslayer-client.sh -i <iface> -a 0` from the
+  `dragonslayer/` subdir (reflection attack; `-a 1/2/3` = invalid curve / zero scalar; `-d` debug). The old
+  `python dragonslayer ... -n` call was wrong: dragonslayer is a patched wpa_supplicant, not a Python script.
 - **CVE-2023-45866**: runs the bundled `hid_inject.py` as root: connects to the target's HID control/interrupt
-  L2CAP channels without pairing and types `id; uname -a` (needs BlueZ, e.g. Kali chroot + USB BT adapter).
+  L2CAP channels (PSM 0x11/0x13) without pairing, answers HIDP control requests (GET_REPORT / report descriptor,
+  GET_PROTOCOL, SET_PROTOCOL), then sends boot-keyboard reports to type `id; uname -a` (needs BlueZ, e.g. Kali
+  chroot + USB BT adapter). The official SkySafe repo has no public PoC script, so this script is our own.
 - **BLE (SweynTooth, TI OAD, Airoha RACE, WhisperPair)**: GATT audit/fuzz with unauthenticated access and
   connection-loss oracles.
 - **EternalBlue (MS17-010)**: nmap NSE confirmation (`smb-vuln-ms17-010`); full exploit needs Metasploit on a PC.
@@ -98,6 +111,7 @@ CveHunter/
                 ├── ExploitEngine.kt
                 ├── TermuxBridge.kt
                 ├── WifiAttacks.kt
+                ├── EnterpriseAttacks.kt
                 ├── BtAttacks.kt
                 ├── Fuzzers.kt
                 ├── GattFuzzer.kt
@@ -123,9 +137,11 @@ Built with Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.20. Run on a physical device (emu
    **Check injection** (`aireplay-ng --test mon0`). An external USB adapter (OTG) is more reliable
    for injection and for Bluetooth HCI tools.
 3. Install tools in the NetHunter terminal / Kali chroot (or Termux):
-   `apt install aircrack-ng hcxtools hcxdumptool hashcat reaver hostapd dnsmasq nmap dsniff tcpdump bluez bluez-tools btmon`
-   Rogue AP tools: `hostapd-mana` or `eaphammer`. Then tap **Setup exploits** in the app to write
-   `hid_inject.py` and clone `dragonslayer`, `fragattacks` and `reblog`.
+   `apt install aircrack-ng hcxtools hcxdumptool hashcat reaver hostapd dnsmasq nmap dsniff tcpdump bluez bluez-tools btmon openssl`
+   Rogue AP tools: `hostapd-mana` or `eaphammer`. Dragonslayer build deps:
+   `apt install libnl-3-dev libnl-genl-3-dev pkg-config libssl-dev net-tools libdbus-1-dev gcc make`.
+   Then tap **Setup exploits** in the app: it writes `hid_inject.py`, clones `dragonslayer` + `fragattacks`,
+   and builds dragonslayer (`./build.sh`).
 4. The app finds tools in NetHunter terminal (`/data/data/com.offsec.nhterm/files/usr/bin`), Termux,
    and the Kali chroot (`/data/local/nhsystem/kali-arm64`), and wraps chroot tools with `chroot`.
 5. Android releases the internal BT controller only when the Bluetooth stack is stopped; for
@@ -140,7 +156,8 @@ Built with Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.20. Run on a physical device (emu
 3. Open **CVE search**: type e.g. `KRACK`, `BlueBorne`, `CVE-2023-45866`, `WPA3`, `SweynTooth`,
    filter by Wi-Fi / Bluetooth / BLE, tap **Exploit** to run the attack on matching devices, or **NVD**
    for details.
-4. Or tap **Inspect** on a device: fingerprint it, run probes, fuzz, root actions.
+4. Or tap **Inspect** on a device: fingerprint it, run probes, fuzz, root actions (Deauth, ARP spoof,
+   PMKID, Evil twin / Stop AP, SDP dump, Pair audit, Fuzz GATT).
 5. **Capture 15s** -> view parsed packets. **DNS MITM** -> ARP-spoof a target -> **MITM log**.
 6. **Report** -> share the HTML report. **Update DB** -> pull the five DB files from this repo.
 
@@ -159,6 +176,8 @@ Bump `"version"` in each changed file. Malformed files are rejected; unknown `ex
 - Active Wi-Fi attacks need monitor-mode injection; verify with **Check injection** first.
 - KRACK and FragAttacks testers need modified Linux drivers; on the phone the app captures and
   guides, the full test suite runs best in the Kali chroot with a supported USB adapter.
+- `hid_inject.py` follows HIDP for boot keyboards, but the SkySafe advisory has no public PoC script;
+  host stacks differ (kernel `hidp`, BlueZ input plugin, Windows, macOS), so test it against your own device.
 - The pcap parser is triage-grade (no TCP reassembly, VLAN, IPv6 payloads).
 - A crash is not code execution. BrakTooth/BIAS/KNOB/SweynTooth LL exploits need firmware or
   dedicated radios that a phone app cannot provide.
