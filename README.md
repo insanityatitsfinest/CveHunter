@@ -32,6 +32,11 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
 - **Capture viewer**: in-app pcap parser. **HTML report**: share via FileProvider.
 - **Tools button**: lists which NetHunter/Termux/Kali tools are installed. **Setup exploits** button:
   writes `hid_inject.py`, clones `dragonslayer` + `fragattacks` into the chroot, and builds dragonslayer.
+- **Adapters button**: finds external radios and sets them up: USB OTG Wi-Fi adapters (driver, monitor/AP/5 GHz
+  caps), USB Bluetooth controllers (`hciconfig up`), and an ESP32 board with Marauder firmware on a USB serial
+  port (`/dev/ttyUSB*` or `/dev/ttyACM*`, 115200 baud). It brings the best Wi-Fi adapter up as `mon0`, selects it
+  (all Wi-Fi attacks then use it through `RootExploits.wifiIface()`), saves the selections, and reports the result.
+  **ESP32 scan** sends `scanap` + `listap` to the ESP32 Marauder and prints the AP list.
 - **Capabilities button**: checks the kernel config (cfg80211/mac80211, nl80211 testmode, Bluetooth/HIDP, raw sockets,
   NAT, USB OTG), the Wi-Fi driver (`iw phy`: monitor, AP, 5/6 GHz), runs a real injection test
   (`aireplay-ng --test mon0`), lists USB devices and Bluetooth HCI controllers (`hciconfig`), and ends with a
@@ -111,7 +116,7 @@ CveHunter/
             ├── capture/PcapParser.kt
             ├── report/HtmlReport.kt
             ├── discover/{UdpDiscovery,RootNeighborScanner}.kt
-            ├── root/{RootShell,RootExploits,RootMitm,ToolBox,PocInstaller,CapabilityCheck}.kt
+            ├── root/{RootShell,RootExploits,RootMitm,ToolBox,PocInstaller,CapabilityCheck,Adapters}.kt
             └── exploit/
                 ├── ExploitEngine.kt
                 ├── TermuxBridge.kt
@@ -156,8 +161,10 @@ Built with Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.20. Run on a physical device (emu
 ## Use
 
 1. Grant location + Bluetooth permissions.
-2. **Scan Wi-Fi**, **Scan BT**, **Sweep /24**, **Discover all**. Tap **Capabilities** to see what the kernel
-   and radios allow, **Tools** to see installed tools, and **Setup exploits** to install the PoC tools.
+2. **Scan Wi-Fi**, **Scan BT**, **Sweep /24**, **Discover all**. Tap **Adapters** to add external radios (USB
+   OTG Wi-Fi, USB Bluetooth, ESP32 Marauder on serial), **Capabilities** to see what the kernel and radios allow,
+   **Tools** to see installed tools, **Setup exploits** to install the PoC tools, and **ESP32 scan** for a
+   Marauder Wi-Fi scan.
 3. Open **CVE search**: type e.g. `KRACK`, `BlueBorne`, `CVE-2023-45866`, `WPA3`, `SweynTooth`,
    filter by Wi-Fi / Bluetooth / BLE, tap **Exploit** to run the attack on matching devices, or **NVD**
    for details.
