@@ -31,11 +31,11 @@ object Adapters {
         RootShell.exec("readlink -f $path 2>/dev/null | grep -qi usb && echo yes", 4).contains("yes")
 
     private fun wifiIfaces(): List<String> =
-        RootShell.exec("iw dev 2>/dev/null | awk '/Interface/{print \$2}'", 6)
+        RootShell.exec("iw dev 2>/dev/null | awk '/Interface/{print \\$2}'", 6)
             .split(Regex("\\s+")).filter { it.isNotBlank() }.distinct()
 
     private fun phyOf(iface: String): String =
-        RootShell.exec("iw dev $iface info 2>/dev/null | awk '/wiphy/{print \$2; exit}'", 5).trim()
+        RootShell.exec("iw dev $iface info 2>/dev/null | awk '/wiphy/{print \\$2; exit}'", 5).trim()
 
     /** Caps of one Wi-Fi interface from `iw phy phyN`. */
     data class WifiCaps(val iface: String, val monitor: Boolean, val ap: Boolean, val band5: Boolean, val driver: String, val usb: Boolean)
@@ -61,7 +61,7 @@ object Adapters {
     private fun usbDevices(): List<String> =
         RootShell.exec(
             "if command -v lsusb >/dev/null 2>&1; then lsusb; else for f in /sys/bus/usb/devices/*/product; " +
-                "do cat \$f 2>/dev/null; done; fi", 8).lines().filter { it.isNotBlank() }.map { it.trim() }
+                "do cat \\$f 2>/dev/null; done; fi", 8).lines().filter { it.isNotBlank() }.map { it.trim() }
 
     /** Probe a serial port for an ESP32 (Marauder firmware). Returns the banner text, or "" when silent. */
     fun esp32Probe(port: String): String {
@@ -113,6 +113,16 @@ object Adapters {
         if (ok) prefs?.edit()?.putString(K_BT, hci)?.apply()
         return if (ok) "Bluetooth adapter $hci is UP and selected:\n$out\n"
         else "Could not bring $hci up (hciconfig: ${out.take(200).ifEmpty { "not installed or no answer" }})\n"
+    }
+
+    /** One-line adapter state for the main screen: active Wi-Fi, Bluetooth, ESP32 and HackRF. Blocking; call from IO. */
+    fun summary(): String {
+        if (!RootShell.check()) return "Adapters: root needed"
+        val wifi = RootExploits.monitorSafeIface()
+        val wifiTxt = if (wifi != null) "$wifi (USB)" else "${RootExploits.managedIface()} (internal, attacks blocked)"
+        val bt = selectedBt() ?: hciList().firstOrNull() ?: "none"
+        val esp = selectedEsp() ?: "none"
+        return "Wi-Fi: $wifiTxt | BT: $bt | ESP32: $esp | ${HackRf.quickStatus()}"
     }
 
     /**
@@ -181,7 +191,17 @@ object Adapters {
             }
         }
 
-        sb.append("\nActive: Wi-Fi ${selectedWifi() ?: "none"}, Bluetooth ${selectedBt() ?: "none"}, ESP32 ${selectedEsp() ?: "none"}\n")
+        // ---- HackRF One (USB SDR) ----
+        val hkUsb = HackRf.usbPresent()
+        val hkTools = listOf("hackrf_info", "hackrf_sweep", "hackrf_transfer").filter { ToolBox.has(it) }
+        sb.append("HackRF One: " + when {
+            hkUsb && hkTools.isNotEmpty() -> "USB board present, tools [${hkTools.joinToString(", ")}]. Use 'HackRF info' and the HackRF sweep buttons.\n"
+            hkUsb -> "USB board present, tools missing (install hackrf in the Kali chroot or NetHunter).\n"
+            hkTools.isNotEmpty() -> "tools installed, no USB board (connect by OTG with enough power: powered hub or Y-cable).\n"
+            else -> "none (optional SDR: 1 MHz - 6 GHz, spectrum sweep + IQ capture).\n"
+        })
+
+        sb.append("\nActive: Wi-Fi ${selectedWifi() ?: "none"}, Bluetooth ${selectedBt() ?: "none"}, ESP32 ${selectedEsp() ?: "none"}, ${HackRf.quickStatus()}\n")
         return sb.toString()
     }
 }
