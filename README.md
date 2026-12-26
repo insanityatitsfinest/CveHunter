@@ -60,6 +60,10 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
 - **Wi-Fi pre-flight**: before each active Wi-Fi attack the app shows the USB adapter name, checks/creates
   `mon0` and runs `aireplay-ng --test mon0`; a failed check stops the attack with the reason (evil twin skips
   the injection step).
+- **Monitor ON / Monitor OFF**: **Monitor ON** tries three ways to bring `mon0` up on the USB adapter: add
+  `mon0` on the interface (first as-is, then with the interface down), add `mon0` on the phy, or switch the adapter
+  itself to monitor mode and rename it to `mon0`. **Monitor OFF** removes `mon0` or restores the renamed adapter to
+  managed mode. On failure the log and red banner show each step output plus `iw phy`, `rfkill` and `dmesg` lines.
 - **Session memory**: devices and exploit results are saved to `session.json` and restored on the next start.
 - **Adapter bar**: shows the active Wi-Fi, Bluetooth, ESP32 and HackRF state. **Refresh** reads it again.
 - **Wordlist manager**: **Wordlist** picks a file, copies it to app storage and `/sdcard/cvehunter/wordlist.txt`,
