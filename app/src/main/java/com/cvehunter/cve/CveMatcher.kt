@@ -30,6 +30,13 @@ object CveMatcher {
         }.map { CveMatch(it, evidenceFor(device, it)) }
     }
 
+    /** Service-level match used by hunt: the probe itself checks the precondition (WPA3, WEP, SDP...). */
+    fun matchesEntry(device: DiscoveredDevice, entry: CveEntry): Boolean {
+        if (entry.service !in servicesOf(device)) return false
+        if (entry.maxVersion != null && !versionAtOrBelow(device, entry)) return false
+        return true
+    }
+
     private fun bannerMatches(device: DiscoveredDevice, entry: CveEntry): Boolean {
         val regex = runCatching {
             entry.bannerPattern!!.toRegex(RegexOption.IGNORE_CASE)

@@ -15,7 +15,10 @@ data class CveEntry(
     val bannerPattern: String?,
     val maxVersion: String?,
     val severity: String,
-    val exploitId: String
+    val exploitId: String,
+    val description: String = "",
+    val surface: String = "network",    // network | wifi | bluetooth | ble
+    val capability: String = "probe"    // probe | capture | tool | selfcheck | info
 )
 
 data class CveMatch(val cve: CveEntry, val evidence: String)
