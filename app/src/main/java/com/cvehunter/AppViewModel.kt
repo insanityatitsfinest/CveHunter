@@ -134,6 +134,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return line.take(400)
     }
 
+    /** Box text: full pre-flight/test output (channel and deauth details) or the short outcome line. */
+    internal fun feedbackText(outcome: String): String {
+        val t = outcome.trim()
+        return if (t.contains("Pre-flight:") || t.contains("injection FAILED") || t.contains("deauth test"))
+            t.take(1500)
+        else briefOutcome(outcome)
+    }
+
     /** Saves devices + results to disk after a short pause (debounced). */
     private fun scheduleSave() {
         saveJob?.cancel()
@@ -300,7 +308,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             scheduleSave()
             log(if (r.success) "✔ ${r.cveId} @ ${r.device}: ${r.outcome}"
                 else "✘ ${r.cveId} @ ${r.device}: ${r.outcome}")
-            setFeedback(key, briefOutcome(r.outcome))
+            setFeedback(key, feedbackText(r.outcome))
             alertIfBlocked(r.outcome)
         }
     }
@@ -329,8 +337,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             scheduleSave()
             log((if (r.success) "✔ " else "· ") + "${r.cveId} @ ${r.device}: ${r.outcome.take(400)}")
             if (sb.isNotEmpty()) sb.append('\n')
-            sb.append("${d.name ?: d.address}: ${briefOutcome(r.outcome)}")
-            setFeedback(key, sb.toString().take(400))
+            sb.append("${d.name ?: d.address}: ${feedbackText(r.outcome)}")
+            setFeedback(key, sb.toString().take(1500))
             alertIfBlocked(r.outcome)
         }
         log("Exploit ${entry.id} finished")
