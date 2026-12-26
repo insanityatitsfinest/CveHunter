@@ -193,6 +193,11 @@ fun AppViewModel.injectionCheck() = launchTask("Pre-flight check: adapter, mon0,
     if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
     val out = withContext(Dispatchers.IO) { WifiAttacks.injectionCheck() }
     log(out)
+    // Show the full channel, probe and deauth output in the result box under each Wi-Fi CVE row.
+    val text = out.trim().take(1500)
+    _devices.value.values.filter { it.kind == DeviceKind.WIFI }.forEach { d ->
+        d.matchedCves.take(12).forEach { m -> setFeedback("dev|${d.id}|${m.cve.id}", text) }
+    }
     alertIfBlocked(out)
 }
 
