@@ -31,11 +31,11 @@ object Adapters {
         RootShell.exec("readlink -f $path 2>/dev/null | grep -qi usb && echo yes", 4).contains("yes")
 
     private fun wifiIfaces(): List<String> =
-        RootShell.exec("iw dev 2>/dev/null | awk '/Interface/{print \\$2}'", 6)
+        RootShell.exec("iw dev 2>/dev/null | awk '/Interface/{print \$2}'", 6)
             .split(Regex("\\s+")).filter { it.isNotBlank() }.distinct()
 
     private fun phyOf(iface: String): String =
-        RootShell.exec("iw dev $iface info 2>/dev/null | awk '/wiphy/{print \\$2; exit}'", 5).trim()
+        RootShell.exec("iw dev $iface info 2>/dev/null | awk '/wiphy/{print \$2; exit}'", 5).trim()
 
     /** Caps of one Wi-Fi interface from `iw phy phyN`. */
     data class WifiCaps(val iface: String, val monitor: Boolean, val ap: Boolean, val band5: Boolean, val driver: String, val usb: Boolean)
@@ -61,7 +61,7 @@ object Adapters {
     private fun usbDevices(): List<String> =
         RootShell.exec(
             "if command -v lsusb >/dev/null 2>&1; then lsusb; else for f in /sys/bus/usb/devices/*/product; " +
-                "do cat \\$f 2>/dev/null; done; fi", 8).lines().filter { it.isNotBlank() }.map { it.trim() }
+                "do cat \$f 2>/dev/null; done; fi", 8).lines().filter { it.isNotBlank() }.map { it.trim() }
 
     /** Probe a serial port for an ESP32 (Marauder firmware). Returns the banner text, or "" when silent. */
     fun esp32Probe(port: String): String {
