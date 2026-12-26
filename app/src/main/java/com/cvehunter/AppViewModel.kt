@@ -49,6 +49,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _results = MutableStateFlow<List<ExploitResult>>(emptyList())
     val results: StateFlow<List<ExploitResult>> = _results
 
+    /** Text of the task that is running, with elapsed seconds; null when idle. */
+    private val _busy = MutableStateFlow<String?>(null)
+    val busy: StateFlow<String?> = _busy
+
     private val db: List<CveEntry> = CveDatabase.load(app)
     private val termux = TermuxBridge(app)
     private val engine = ExploitEngine(termux, app)
@@ -64,6 +68,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun log(msg: String) {
         _log.value = listOf(msg) + _log.value.take(199)
+    }
+
+    /** Runs one long task at a time, shows its name + elapsed seconds, catches errors. */
+    private fun launchTask(label: String, block: suspend () -> Unit) = viewModelScope.launch {
+        if (_busy.value != null) {
+            log("Busy: ${_busy.value}. Wait for it to finish.")
+            return@launch
+        }
+        val started = System.currentTimeMillis()
+        _busy.value = label
+        log("▶ $label")
+        val ticker = launch {
+            while (true) {
+                kotlinx.coroutines.delay(1000)
+                _busy.value = "$label (${(System.currentTimeMillis() - started) / 1000}s)"
+            }
+        }
+        try {
+            block()
+        } catch (t: Throwable) {
+            log("Error: ${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            ticker.cancel()
+            _busy.value = null
+            log("■ Finished: $label (${(System.currentTimeMillis() - started) / 1000}s)")
+        }
     }
 
     private fun upsert(d: DiscoveredDevice) {
@@ -171,28 +201,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         log("Fingerprint ${d.name ?: d.address}: ${d.matchedCves.size} CVE matches")
     }
 
-    fun exploit(id: String, match: CveMatch) = viewModelScope.launch {
-        val d = _devices.value[id] ?: return@launch
-        log("Exploiting ${d.name ?: d.address} → ${match.cve.id} …")
-        val r = engine.run(d, match)
-        _results.value = _results.value + r
-        log(if (r.success) "✔ ${r.cveId} @ ${r.device}: ${r.outcome}"
-            else "✘ ${r.cveId} @ ${r.device}: ${r.outcome}")
+    fun exploit(id: String, match: CveMatch) {
+        val d = _devices.value[id] ?: return
+        launchTask("Running ${match.cve.id} on ${d.name ?: d.address}") {
+            val r = engine.run(d, match) { msg -> log(msg) }
+            _results.value = _results.value + r
+            log(if (r.success) "✔ ${r.cveId} @ ${r.device}: ${r.outcome}"
+                else "✘ ${r.cveId} @ ${r.device}: ${r.outcome}")
+        }
     }
 
     // ---------- CVE hunt + tools ----------
 
     /** Run one CVE entry's attack against every scanned device that matches its service. */
-    fun hunt(entry: CveEntry) = viewModelScope.launch {
+    fun hunt(entry: CveEntry) = launchTask("Exploiting ${entry.id}") {
         val targets = _devices.value.values.filter { CveMatcher.matchesEntry(it, entry) }
         if (targets.isEmpty()) {
             log("Hunt ${entry.id}: no scanned device matches service '${entry.service}'. Run Scan Wi-Fi / Scan BT / Sweep first.")
-            return@launch
+            return@launchTask
         }
         log("Exploit ${entry.id} on ${targets.size} device(s) …")
-        for (d in targets) {
+        for ((i, d) in targets.withIndex()) {
+            _busy.value = "Exploiting ${entry.id} — target ${i + 1}/${targets.size}: ${d.name ?: d.address}"
             log("→ ${d.name ?: d.address} (${d.kind})")
-            val r = engine.run(d, CveMatch(entry, "hunt"))
+            val r = engine.run(d, CveMatch(entry, "hunt")) { msg -> log(msg) }
             _results.value = _results.value + r
             log((if (r.success) "✔ " else "· ") + "${r.cveId} @ ${r.device}: ${r.outcome.take(400)}")
         }
@@ -206,30 +238,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Checks what the kernel and radios allow: monitor, injection, AP mode, Bluetooth HCI, USB OTG. */
-    fun checkCapabilities() = viewModelScope.launch {
-        if (!RootShell.check()) { log("Root unavailable — capability check needs su"); return@launch }
-        log("Checking kernel + hardware (monitor, injection, AP, Bluetooth, USB) …")
+    fun checkCapabilities() = launchTask("Checking kernel + hardware (monitor, injection, AP, Bluetooth, USB)") {
+        if (!RootShell.check()) { log("Root unavailable — capability check needs su"); return@launchTask }
         log(withContext(Dispatchers.IO) { CapabilityCheck.report() })
     }
 
     /** Finds and enables external adapters: USB Wi-Fi (mon0), USB Bluetooth, ESP32 Marauder on serial. */
-    fun setupAdapters() = viewModelScope.launch {
-        if (!RootShell.check()) { log("Root unavailable — adapter setup needs su"); return@launch }
-        log("Looking for external adapters (USB Wi-Fi, USB BT, ESP32) …")
+    fun setupAdapters() = launchTask("Looking for external adapters (USB Wi-Fi, USB BT, ESP32)") {
+        if (!RootShell.check()) { log("Root unavailable — adapter setup needs su"); return@launchTask }
         log(withContext(Dispatchers.IO) { Adapters.setupAll() })
     }
 
     /** ESP32 Marauder Wi-Fi scan: scanap then listap, printed to the log. */
-    fun esp32Scan() = viewModelScope.launch {
-        if (!RootShell.check()) { log("Root unavailable"); return@launch }
-        log("ESP32 Marauder scan (10s) …")
+    fun esp32Scan() = launchTask("ESP32 Marauder scan (10s)") {
+        if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
         log(withContext(Dispatchers.IO) { Adapters.esp32WifiScan(10) })
     }
 
     /** Installs hid_inject.py, clones and builds dragonslayer, clones fragattacks. */
-    fun setupExploits() = viewModelScope.launch {
-        if (!RootShell.check()) { log("Root unavailable"); return@launch }
-        log("Setting up exploit tools (hid_inject.py, dragonslayer, fragattacks) …")
+    fun setupExploits() = launchTask("Setting up exploit tools (hid_inject.py, dragonslayer, fragattacks)") {
+        if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
         val report = withContext(Dispatchers.IO) { PocInstaller.setup(getApplication()) }
         log("Setup exploits:\n$report")
     }
@@ -262,9 +290,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Root actions ----------
 
-    fun deauthDevice(id: String) = viewModelScope.launch {
-        val d = _devices.value[id] ?: return@launch
-        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+    fun deauthDevice(id: String) = launchTask("Deauth ${_devices.value[id]?.address ?: id}") {
+        val d = _devices.value[id] ?: return@launchTask
+        if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
         log("Enabling monitor mode…")
         log(withContext(Dispatchers.IO) { RootExploits.enableMonitorMode() }.trim())
         log(withContext(Dispatchers.IO) { RootExploits.deauth(d.address, channel = null) })
@@ -310,20 +338,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         log("Evil twin stopped")
     }
 
-    fun injectionCheck() = viewModelScope.launch {
-        if (!RootShell.check()) { log("Root unavailable"); return@launch }
-        log("Injection test on mon0 …")
+    fun injectionCheck() = launchTask("Injection test on mon0") {
+        if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
         log(withContext(Dispatchers.IO) { RootExploits.enableMonitorMode().trim() })
         log(withContext(Dispatchers.IO) {
             com.cvehunter.exploit.WifiAttacks.injectionCheck()
         }.trim())
     }
 
-    fun pmkidCapture(id: String) = viewModelScope.launch {
-        val d = _devices.value[id] ?: return@launch
-        if (!RootShell.check()) { log("Root unavailable"); return@launch }
-        if (d.kind != DeviceKind.WIFI) { log("PMKID capture needs a Wi-Fi AP"); return@launch }
-        log("PMKID capture on ${d.address} (25s) …")
+    fun pmkidCapture(id: String) = launchTask("PMKID capture on ${_devices.value[id]?.address ?: id} (25s)") {
+        val d = _devices.value[id] ?: return@launchTask
+        if (!RootShell.check()) { log("Root unavailable"); return@launchTask }
+        if (d.kind != DeviceKind.WIFI) { log("PMKID capture needs a Wi-Fi AP"); return@launchTask }
         log(withContext(Dispatchers.IO) {
             RootExploits.enableMonitorMode().trim() + "\n" +
                 com.cvehunter.exploit.WifiAttacks.pmkidCapture(d.address)
