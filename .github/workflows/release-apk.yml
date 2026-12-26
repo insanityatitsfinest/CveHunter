@@ -38,21 +38,26 @@ jobs:
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk CveHunter-debug.apk
+      - name: Name APK and release tag
+        id: rel
+        run: |
+          TAG="v0.1.${{ github.run_number }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/debug/app-debug.apk "CveHunter-$TAG.apk"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CveHunter-debug-apk
-          path: CveHunter-debug.apk
+          name: CveHunter-${{ steps.rel.outputs.tag }}
+          path: CveHunter-${{ steps.rel.outputs.tag }}.apk
 
-      - name: Attach APK to release v1.0.0
+      - name: Create GitHub release with the APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v1.0.0 >/dev/null 2>&1; then
-            gh release upload v1.0.0 CveHunter-debug.apk --clobber
-          else
-            gh release create v1.0.0 CveHunter-debug.apk --title "CveHunter v1.0.0" --notes "Debug APK for rooted OnePlus 8 Pro (NetHunter kernel + Magisk)."
-          fi
+          TAG="${{ steps.rel.outputs.tag }}"
+          gh release create "$TAG" "CveHunter-$TAG.apk" \
+            --target "${{ github.sha }}" \
+            --title "CveHunter $TAG" \
+            --notes "Debug APK built from commit ${{ github.sha }} by GitHub Actions. Install with 'adb install -r' or open the APK on the phone. Use only on networks and devices you own or are authorized to test." \
+            --latest
