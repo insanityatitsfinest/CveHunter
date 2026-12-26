@@ -19,6 +19,7 @@ import com.cvehunter.exploit.TermuxBridge
 import com.cvehunter.model.*
 import com.cvehunter.probe.BannerGrabber
 import com.cvehunter.report.HtmlReport
+import com.cvehunter.root.Adapters
 import com.cvehunter.root.CapabilityCheck
 import com.cvehunter.root.PocInstaller
 import com.cvehunter.root.RootExploits
@@ -56,7 +57,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private var lastPcap: java.io.File? = null
 
-    init { autoCheckDbUpdate() }
+    init {
+        Adapters.init(app)
+        autoCheckDbUpdate()
+    }
 
     private fun log(msg: String) {
         _log.value = listOf(msg) + _log.value.take(199)
@@ -206,6 +210,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!RootShell.check()) { log("Root unavailable — capability check needs su"); return@launch }
         log("Checking kernel + hardware (monitor, injection, AP, Bluetooth, USB) …")
         log(withContext(Dispatchers.IO) { CapabilityCheck.report() })
+    }
+
+    /** Finds and enables external adapters: USB Wi-Fi (mon0), USB Bluetooth, ESP32 Marauder on serial. */
+    fun setupAdapters() = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable — adapter setup needs su"); return@launch }
+        log("Looking for external adapters (USB Wi-Fi, USB BT, ESP32) …")
+        log(withContext(Dispatchers.IO) { Adapters.setupAll() })
+    }
+
+    /** ESP32 Marauder Wi-Fi scan: scanap then listap, printed to the log. */
+    fun esp32Scan() = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        log("ESP32 Marauder scan (10s) …")
+        log(withContext(Dispatchers.IO) { Adapters.esp32WifiScan(10) })
     }
 
     /** Installs hid_inject.py, clones and builds dragonslayer, clones fragattacks. */
