@@ -30,24 +30,173 @@ object Adapters {
     private fun isUsb(path: String): Boolean =
         RootShell.exec("readlink -f $path 2>/dev/null | grep -qi usb && echo yes", 4).contains("yes")
 
-    private fun wifiIfaces(): List<String> =
-        RootShell.exec("iw dev 2>/dev/null | awk '/Interface/{print \$2}'", 6)
-            .split(Regex("\\s+")).filter { it.isNotBlank() }.distinct()
+    private fun isMonitorOrAp(name: String) = Regex("^(mon|ap|p2p)").containsMatchIn(name)
+
+    private fun isUsbIface(iface: String): Boolean =
+        RootShell.exec(
+            "for p in /sys/class/net/$iface/device /sys/class/net/$iface/phy80211/device; do " +
+                "readlink -f \$p 2>/dev/null | grep -qi usb && { echo yes; exit 0; }; done", 5).contains("yes")
+
+    /** Known USB Wi-Fi chips: vendor:product -> chip name and driver. */
+    private val USB_WIFI = mapOf(
+        "0e8d:7612" to "MediaTek MT7612U (mt76x2u)",
+        "0e8d:7632" to "MediaTek MT7632U (mt76x2u)",
+        "0e8d:7610" to "MediaTek MT7610U (mt76x0u)",
+        "0e8d:7601" to "MediaTek MT7601U (mt7601u)",
+        "148f:7601" to "MediaTek/Ralink MT7601U (mt7601u)",
+        "0846:9053" to "Netgear A6210 (MT7612U, mt76x2u)",
+        "7392:b822" to "Edimax EW-7822UAC (MT7612U, mt76x2u)",
+        "0cf3:9271" to "Atheros AR9271 (ath9k_htc)",
+        "0cf3:7015" to "Atheros AR7010 (ath9k_htc)",
+        "148f:5370" to "Ralink RT5370 (rt2800usb)",
+        "148f:5372" to "Ralink RT5372 (rt2800usb)",
+        "148f:5572" to "Ralink RT5572 (rt2800usb)",
+        "0bda:8812" to "Realtek RTL8812AU (88XXau)",
+        "0bda:8813" to "Realtek RTL8812AU (88XXau)",
+        "0bda:881a" to "Realtek RTL8811AU (88XXau)"
+    )
+
+    private val WIFI_DRIVERS = listOf(
+        "mt76x2u", "mt76x0u", "mt7601u", "ath9k_htc", "rt2800usb", "88XXau", "rtl8812au"
+    )
+
+    data class UsbWifi(val id: String, val name: String, val node: String)
+
+    /** USB Wi-Fi dongles attached now (by USB ID), even when no driver interface exists yet. */
+    private fun usbWifiPresent(): List<UsbWifi> {
+        val out = RootShell.exec(
+            "for d in /sys/bus/usb/devices/*; do [ -f \$d/idVendor ] || continue; " +
+                "echo \"\$(cat \$d/idVendor):\$(cat \$d/idProduct)|\${d##*/}|\$(cat \$d/product 2>/dev/null)\"; done", 8)
+        return out.lines().mapNotNull { line ->
+            val p = line.trim().split("|")
+            if (p.size < 2) return@mapNotNull null
+            val id = p[0].lowercase()
+            val product = p.getOrElse(2) { "" }
+            val name = USB_WIFI[id] ?: when {
+                product.contains("mt7612", true) || product.contains("mt7662", true) ->
+                    "MediaTek MT7612U (mt76x2u)"
+                product.contains("mt7610", true) -> "MediaTek MT7610U (mt76x0u)"
+                else -> return@mapNotNull null
+            }
+            UsbWifi(id, name, p[1])
+        }.distinctBy { it.id + it.node }
+    }
+
+    /** Interfaces from iw dev plus /sys/class/net (works when iw is missing or in the Kali chroot). */
+    private fun wifiIfaces(): List<String> {
+        val fromIw = Regex("/Interface\\s+(\\S+)").findAll(ToolBox.iw("dev", 6))
+            .map { it.groupValues[1] }.toList()
+        val fromSys = RootShell.exec(
+            "for i in /sys/class/net/*; do [ -e \$i/phy80211 ] || [ -e \$i/wireless ] || continue; " +
+                "echo \${i##*/}; done", 5).split(Regex("\\s+")).filter { it.isNotBlank() }
+        return (fromIw + fromSys).filter { !isMonitorOrAp(it) }.distinct()
+    }
 
     private fun phyOf(iface: String): String =
-        RootShell.exec("iw dev $iface info 2>/dev/null | awk '/wiphy/{print \$2; exit}'", 5).trim()
+        ToolBox.iw("dev $iface info 2>/dev/null | awk '/wiphy/{print \$2; exit}'", 5).trim()
 
     /** Caps of one Wi-Fi interface from `iw phy phyN`. */
     data class WifiCaps(val iface: String, val monitor: Boolean, val ap: Boolean, val band5: Boolean, val driver: String, val usb: Boolean)
 
     private fun caps(iface: String): WifiCaps {
         val phy = phyOf(iface)
-        val iw = if (phy.isNotEmpty()) RootShell.exec("iw phy phy$phy 2>/dev/null", 10) else ""
+        val iw = if (phy.isNotEmpty()) ToolBox.iw("phy phy$phy 2>/dev/null", 10) else ""
         val monitor = Regex("(?m)^[ \\t]*\\* monitor[ \\t]*$").containsMatchIn(iw)
         val ap = Regex("(?m)^[ \\t]*\\* AP[ \\t]*$").containsMatchIn(iw)
         val band5 = Regex("(?m)^[ \\t]*\\* 5[0-9]{3}(\\.[0-9]+)? MHz").containsMatchIn(iw)
         val driver = RootShell.exec("basename \$(readlink -f /sys/class/net/$iface/device/driver 2>/dev/null) 2>/dev/null", 5).trim()
-        return WifiCaps(iface, monitor, ap, band5, driver.ifEmpty { "?" }, isUsb("/sys/class/net/$iface/device"))
+        return WifiCaps(iface, monitor, ap, band5, driver.ifEmpty { "?" }, isUsbIface(iface))
+    }
+
+    /** Loads USB Wi-Fi kernel modules (mt76/ath9k/rt2800/Realtek) with modprobe or insmod. */
+    private fun loadWifiModules(): String {
+        val out = RootShell.exec(
+            "k=\$(uname -r); " +
+                "for m in cfg80211 mac80211 mt76 mt76_usb mt76x2_common mt76x2u mt76x0_common mt76x0u " +
+                "mt7601u ath9k_htc rt2800usb 88XXau rtl8812au rtl88xxau; do " +
+                "modprobe \$m 2>/dev/null && continue; " +
+                "for d in /system/lib/modules /vendor/lib/modules /lib/modules/\$k " +
+                "/lib/modules/\$k/kernel/drivers/net/wireless /lib/modules/\$k/extra; do " +
+                "for f in \$d/\$m.ko; do [ -f \$f ] && insmod \$f 2>/dev/null && break; done; done; done; " +
+                "cut -d' ' -f1 /proc/modules 2>/dev/null | grep -E 'mt76|mt7601|ath9k_htc|rt2800usb|8812|88XX' | tr '\\n' ' '", 30)
+        return out.trim()
+    }
+
+    /** Firmware files a MediaTek chip needs, from the chip name. */
+    private fun fwNeeded(name: String): List<String> = when {
+        name.contains("MT7612") || name.contains("MT7632") -> listOf("mt7662u.bin", "mt7662u_rom_patch.bin")
+        name.contains("MT7610") -> listOf("mt7610u.bin", "mt7610u_rom_patch.bin")
+        name.contains("MT7601") -> listOf("mt7601u.bin")
+        else -> emptyList()
+    }
+
+    private const val FW_DIRS = "/vendor/firmware /vendor/firmware_mnt/image /system/etc/firmware " +
+        "/system/etc/firmware/mediatek /lib/firmware /lib/firmware/mediatek /vendor/lib/firmware /data/firmware"
+
+    private fun findFw(name: String): String? {
+        val out = RootShell.exec(
+            "for d in $FW_DIRS; do for f in \$d/$name \$d/mediatek/$name; do " +
+                "[ -s \$f ] && { echo \$f; exit 0; }; done; done", 6)
+        return out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("/") }
+    }
+
+    private fun fwPresent(name: String): Boolean =
+        findFw(name) != null ||
+            RootShell.exec("test -s /data/local/tmp/cvehunter-fw/$name && echo yes", 4).contains("yes")
+
+    /**
+     * Copies missing MediaTek firmware from the Kali chroot to /data/local/tmp/cvehunter-fw
+     * and points the kernel firmware loader there (no changes to /system or /vendor).
+     */
+    private fun prepareFirmware(needed: List<String>): String {
+        val dst = "/data/local/tmp/cvehunter-fw"
+        val notInSystem = needed.filter { findFw(it) == null }
+        if (notInSystem.isEmpty()) return ""
+        val roots = listOf("/data/local/nhsystem/kali-arm64", "/data/local/nhsystem/kali-armhf", "")
+        RootShell.exec("mkdir -p $dst/mediatek", 5)
+        val got = mutableListOf<String>()
+        for (name in notInSystem) {
+            val inTmp = RootShell.exec("test -s $dst/mediatek/$name && test -s $dst/$name && echo yes", 4).contains("yes")
+            if (inTmp) { got.add(name); continue }
+            for (r in roots) {
+                val out = RootShell.exec(
+                    "for f in $r/usr/lib/firmware/mediatek/$name $r/usr/lib/firmware/$name " +
+                        "$r/lib/firmware/mediatek/$name $r/lib/firmware/$name " +
+                        "$r/system/etc/firmware/$name $r/vendor/firmware/$name; do " +
+                        "[ -s \$f ] && { echo \$f; exit 0; }; done", 5)
+                val src = out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("/") }
+                if (src != null) {
+                    RootShell.exec("cp $src $dst/$name && cp $src $dst/mediatek/$name", 8)
+                    got.add(name)
+                    break
+                }
+            }
+        }
+        if (got.isEmpty()) return ""
+        RootShell.exec("printf %s $dst > /sys/module/firmware_class/parameters/path 2>/dev/null", 5)
+        return "Copied firmware ${got.joinToString(", ")} to $dst and set the kernel firmware path. "
+    }
+
+    /** Unbind and bind the USB interface again so the driver loads firmware that is now present. */
+    private fun rebindUsb(nodes: List<String>) {
+        if (nodes.isEmpty()) return
+        val cmds = WIFI_DRIVERS.joinToString(" ") { d ->
+            "if [ -d /sys/bus/usb/drivers/$d ]; then " +
+                nodes.joinToString("; ") { n ->
+                    "for i in /sys/bus/usb/devices/$n:*; do [ -e \$i ] || continue; " +
+                        "b=\$(basename \$i); echo \$b > /sys/bus/usb/drivers/$d/unbind 2>/dev/null; " +
+                        "sleep 1; echo \$b > /sys/bus/usb/drivers/$d/bind 2>/dev/null; done"
+                } + "; fi"
+        }
+        RootShell.exec("$cmds; sleep 2", 25)
+    }
+
+    /** Last kernel lines about Wi-Fi drivers/firmware, to explain why no interface appeared. */
+    private fun dmesgWifi(): String {
+        val out = RootShell.exec(
+            "dmesg 2>/dev/null | grep -iE 'mt76|mt7662|mt7612|firmware|ath9k|rt2x00|rtl88|usb 1-1' | tail -8", 8)
+        return out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            .joinToString(" | ") { it.take(150) }.take(900)
     }
 
     private fun hciList(): List<String> =
@@ -90,14 +239,15 @@ object Adapters {
 
     /** Bring one Wi-Fi adapter into monitor mode as mon0 and remember it for the app attacks. */
     fun activateWifi(iface: String): String {
-        if (!isUsb("/sys/class/net/$iface/device"))
+        if (!isUsbIface(iface))
             return "Wi-Fi $iface is the internal chip — not used for monitor mode. ${RootExploits.INTERNAL_WIFI_WARNING}\n"
+        val iw = ToolBox.iwCmd()
         RootShell.exec("rfkill unblock wifi 2>/dev/null; ip link set $iface up 2>&1", 8)
-        RootShell.exec("iw dev mon0 del 2>/dev/null", 5)
+        RootShell.exec("$iw dev mon0 del 2>/dev/null", 5)
         val out = RootShell.exec(
-            "iw dev $iface interface add mon0 type monitor 2>&1; ip link set mon0 up 2>&1; " +
-                "iw dev mon0 info 2>&1 | head -4", 10).trim()
-        val ok = RootShell.exec("iw dev mon0 info >/dev/null 2>&1 && echo yes", 4).contains("yes")
+            "$iw dev $iface interface add mon0 type monitor 2>&1; ip link set mon0 up 2>&1; " +
+                "$iw dev mon0 info 2>&1 | head -4", 10).trim()
+        val ok = RootShell.exec("$iw dev mon0 info >/dev/null 2>&1 && echo yes", 4).contains("yes")
         if (ok) {
             prefs?.edit()?.putString(K_WIFI, iface)?.apply()
             return "Wi-Fi adapter $iface selected, mon0 is up:\n$out\n"
@@ -119,7 +269,11 @@ object Adapters {
     fun summary(): String {
         if (!RootShell.check()) return "Adapters: root needed"
         val wifi = RootExploits.monitorSafeIface()
-        val wifiTxt = if (wifi != null) "$wifi (USB)" else "${RootExploits.managedIface()} (internal, attacks blocked)"
+        val wifiTxt = if (wifi != null) "$wifi (USB)" else {
+            val chip = usbWifiPresent().firstOrNull()
+            if (chip != null) "USB ${chip.name.split(" (")[0]} seen, no interface yet — tap Adapters"
+            else "${RootExploits.managedIface()} (internal, attacks blocked)"
+        }
         val bt = selectedBt() ?: hciList().firstOrNull() ?: "none"
         val esp = selectedEsp() ?: "none"
         return "Wi-Fi: $wifiTxt | BT: $bt | ESP32: $esp | ${HackRf.quickStatus()}"
@@ -135,10 +289,33 @@ object Adapters {
         sb.append("== Adapters ==\n")
 
         // ---- Wi-Fi ----
-        val ifs = wifiIfaces()
+        val loaded = loadWifiModules()
+        if (loaded.isNotEmpty()) sb.append("Wi-Fi modules loaded: $loaded\n")
+        var ifs = wifiIfaces()
+        val usbWifi = usbWifiPresent()
+        if (usbWifi.isNotEmpty()) {
+            sb.append("USB Wi-Fi on OTG: " + usbWifi.joinToString(", ") { "${it.name} [${it.id}]" } + "\n")
+            val haveUsbIface = ifs.any { isUsbIface(it) }
+            val needed = usbWifi.flatMap { fwNeeded(it.name) }.distinct()
+            if (!haveUsbIface) {
+                val fwNote = prepareFirmware(needed)
+                if (fwNote.isNotEmpty()) sb.append(fwNote).append("\n")
+                rebindUsb(usbWifi.map { it.node })
+                ifs = wifiIfaces()
+                val stillMissing = needed.filter { !fwPresent(it) }
+                if (stillMissing.isNotEmpty()) {
+                    sb.append("MT76 firmware missing: ${stillMissing.joinToString(", ")}. " +
+                        "Put the files from linux-firmware (mediatek/) into /system/etc/firmware or /vendor/firmware, " +
+                        "or install the firmware package in the Kali chroot (/usr/lib/firmware/mediatek), then tap Adapters again.\n")
+                }
+            }
+        }
         val capsList = ifs.map { caps(it) }
         if (capsList.isEmpty()) {
-            sb.append("Wi-Fi: no interface from 'iw dev' (iw missing or radio off)\n")
+            sb.append("Wi-Fi: no interface from iw dev or /sys/class/net (iw missing or radio off)\n")
+            if (usbWifi.isNotEmpty()) sb.append("A USB Wi-Fi dongle is attached, but its driver did not create an interface.\n")
+            val dm = dmesgWifi()
+            if (dm.isNotEmpty()) sb.append("dmesg (Wi-Fi): $dm\n")
         } else {
             for (c in capsList) {
                 sb.append("Wi-Fi $c.iface: ${if (c.usb) "USB (external)" else "internal"}, driver $c.driver, " +
@@ -150,6 +327,10 @@ object Adapters {
         if (bestWifi != null) {
             sb.append("Selecting external USB Wi-Fi ${bestWifi.iface} for monitor mode…\n")
             sb.append(activateWifi(bestWifi.iface))
+        } else if (usbWifi.isNotEmpty()) {
+            val chip = usbWifi.first()
+            sb.append("USB Wi-Fi ${chip.name} is attached but has no active interface yet. Check the dmesg lines above " +
+                "for a missing driver module or firmware, then tap Adapters again. If it still fails, use a powered OTG hub.\n")
         } else {
             sb.append("No USB Wi-Fi adapter found. Monitor mode, injection and AP mode are blocked on the internal chip " +
                 "because they can crash the whole phone. Attach a USB OTG Wi-Fi adapter (Atheros AR9271, Ralink RT5370, " +
