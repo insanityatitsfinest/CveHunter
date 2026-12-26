@@ -83,8 +83,7 @@ object CapabilityCheck {
                 val r = ToolBox.injectionTest(base = RootExploits.monitorSafeIface())
                 RootExploits.disableMonitorMode()
                 injection = r.ok
-                injNote = if (injection) "aireplay-ng --test mon0: Injection is working"
-                else "aireplay-ng --test mon0: ${r.why}"
+                injNote = "aireplay-ng: ${r.why}"
             }
         } else injNote = "skipped: no USB Wi-Fi adapter — internal chip is not used for monitor mode (can crash the phone)"
         sb.append("Monitor mode usable: ${yn(monitorCap || devs.contains("type monitor"))}\n")
