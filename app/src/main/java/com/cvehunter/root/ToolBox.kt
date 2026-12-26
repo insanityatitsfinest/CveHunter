@@ -74,7 +74,8 @@ object ToolBox {
                 "hciconfig", "hcitool", "sdptool", "l2ping", "btmon", "bluetoothctl",
                 "bluetoothd", "gatttool", "btvirt"
             ),
-            "Network" to listOf("nmap", "dnsmasq")
+            "Network" to listOf("nmap", "dnsmasq"),
+            "SDR (HackRF)" to listOf("hackrf_info", "hackrf_sweep", "hackrf_transfer", "hackrf_spiflash", "hackrf_debug")
         )
         val sb = StringBuilder()
         for ((g, tools) in groups) {
