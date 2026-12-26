@@ -28,6 +28,7 @@ fun DeviceRow(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val busy by vm.busy.collectAsState()
+    val feedback by vm.feedback.collectAsState()
     // Root state comes from the one IO check in MainScreen; never run su on the UI thread here.
     val root = isRoot == true
     Card(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
@@ -93,29 +94,32 @@ fun DeviceRow(
                         style = MaterialTheme.typography.bodySmall)
                 }
                 d.matchedCves.take(12).forEach { m ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable(enabled = busy == null) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = busy == null) {
+                                    askScope("Exploit ${m.cve.id} (${m.cve.alias}) on ${d.name ?: d.address}") {
+                                        vm.exploit(d.id, m)
+                                    }
+                                }
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${m.cve.id} · ${m.cve.alias} [${m.cve.severity}]",
+                                    style = MaterialTheme.typography.bodyMedium)
+                                Text(m.evidence, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Button(onClick = {
                                 askScope("Exploit ${m.cve.id} (${m.cve.alias}) on ${d.name ?: d.address}") {
                                     vm.exploit(d.id, m)
                                 }
+                            }, enabled = busy == null) {
+                                Text("Run ${m.cve.severity.take(1)}")
                             }
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("${m.cve.id} · ${m.cve.alias} [${m.cve.severity}]",
-                                style = MaterialTheme.typography.bodyMedium)
-                            Text(m.evidence, style = MaterialTheme.typography.bodySmall)
                         }
-                        Button(onClick = {
-                            askScope("Exploit ${m.cve.id} (${m.cve.alias}) on ${d.name ?: d.address}") {
-                                vm.exploit(d.id, m)
-                            }
-                        }, enabled = busy == null) {
-                            Text("Run ${m.cve.severity.take(1)}")
-                        }
+                        feedback["dev|${d.id}|${m.cve.id}"]?.let { FeedbackBox(it) }
                     }
                 }
                 if (d.matchedCves.size > 12) {
@@ -195,6 +199,7 @@ fun CveCard(c: CveEntry, vm: AppViewModel, askScope: AskScope = { _, _ -> }) {
     var open by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val busy by vm.busy.collectAsState()
+    val feedback by vm.feedback.collectAsState()
     Card(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 2.dp)) {
         Column(Modifier.padding(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -216,6 +221,7 @@ fun CveCard(c: CveEntry, vm: AppViewModel, askScope: AskScope = { _, _ -> }) {
                 }, enabled = busy == null) { Text(if (busy != null) "Running…" else "Exploit") }
                 OutlinedButton(onClick = { openNvd(ctx, c.id) }) { Text("NVD") }
             }
+            feedback["cve|${c.id}"]?.let { FeedbackBox(it) }
             if (open) {
                 Text(c.description, style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(top = 4.dp))
@@ -223,6 +229,27 @@ fun CveCard(c: CveEntry, vm: AppViewModel, askScope: AskScope = { _, _ -> }) {
                     style = MaterialTheme.typography.labelSmall)
             }
         }
+    }
+}
+
+/** Result box shown directly under the CVE row the user tapped. */
+@Composable
+private fun FeedbackBox(text: String) {
+    val blocked = text.contains("STOPPED:") || text.contains("FAIL:") || text.contains("FAILED:") ||
+        text.startsWith("Needs root") || text.startsWith("Error:") || text.startsWith("Busy:")
+    val colors = if (blocked) {
+        CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer)
+    } else {
+        CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer)
+    }
+    Card(
+        Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp, bottom = 4.dp),
+        colors = colors
+    ) {
+        Text(text, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
     }
 }
 
