@@ -31,7 +31,8 @@ object ToolBox {
 
     private fun map(): Map<String, String> = bins ?: refresh()
 
-    fun path(name: String): String? = map()[name]
+    /** Bin dirs first, then cloned PoC tools under the chroot /opt/cvehunter or /data/local/tmp/cvehunter. */
+    fun path(name: String): String? = map()[name] ?: PocInstaller.find(name)
     fun has(name: String): Boolean = path(name) != null
 
     /** Run a tool by name. Kali chroot binaries are wrapped with chroot. Returns null if not installed. */
@@ -44,6 +45,19 @@ object ToolBox {
             "$p $args 2>&1"
         }
         return RootShell.exec(cmd, timeoutSec)
+    }
+
+    /** Run a tool and kill it after [seconds]. Chroot binaries are wrapped with chroot + timeout. */
+    fun runTimed(binary: String, args: String, seconds: Int): String? {
+        val p = path(binary) ?: return null
+        val root = CHROOTS.firstOrNull { p.startsWith("$it/") }
+        val cmd = if (root != null) {
+            val rel = "/" + p.removePrefix("$root/")
+            "chroot $root /usr/bin/timeout ${seconds}s $rel $args 2>&1"
+        } else {
+            "timeout ${seconds}s $p $args 2>&1"
+        }
+        return RootShell.exec(cmd, seconds + 15)
     }
 
     /** Human-readable availability report for the app log. */
