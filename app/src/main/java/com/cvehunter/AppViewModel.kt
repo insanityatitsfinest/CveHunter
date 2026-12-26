@@ -200,10 +200,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         log("Tools:\n$report")
     }
 
-    /** Installs hid_inject.py plus the dragonslayer / fragattacks / reblog PoC repos. */
+    /** Installs hid_inject.py, clones and builds dragonslayer, clones fragattacks. */
     fun setupExploits() = viewModelScope.launch {
         if (!RootShell.check()) { log("Root unavailable"); return@launch }
-        log("Setting up exploit tools (hid_inject.py, dragonslayer, fragattacks, reblog) …")
+        log("Setting up exploit tools (hid_inject.py, dragonslayer, fragattacks) …")
         val report = withContext(Dispatchers.IO) { PocInstaller.setup(getApplication()) }
         log("Setup exploits:\n$report")
     }
@@ -251,6 +251,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         log(withContext(Dispatchers.IO) {
             RootExploits.arpSpoof(d.address, RootExploits.wifiIface())
         })
+    }
+
+    /** Full SDP record dump of a Bluetooth device (service list). */
+    fun sdpDump(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        log("SDP browse ${d.address} …")
+        log(withContext(Dispatchers.IO) { com.cvehunter.exploit.BtAttacks.sdpDump(d.address).trim().take(1500) })
+    }
+
+    /** Re-pair audit: authentication method, key sizes, Secure Connections flags. */
+    fun pairAudit(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        log("Pair audit ${d.address} …")
+        log(withContext(Dispatchers.IO) { com.cvehunter.exploit.BtAttacks.pairAudit(d.address).trim().take(1200) })
+    }
+
+    /** Evil twin: fake AP with the target's SSID on ap0 (hostapd + dnsmasq), for a deauth-assisted MITM. */
+    fun startEvilTwin(id: String) = viewModelScope.launch {
+        val d = _devices.value[id] ?: return@launch
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        if (d.kind != DeviceKind.WIFI) { log("Evil twin needs a Wi-Fi AP"); return@launch }
+        log("Starting evil twin for ${d.name ?: d.address} …")
+        log(withContext(Dispatchers.IO) { com.cvehunter.exploit.WifiAttacks.evilTwin(d.name ?: "FreeWiFi") })
+    }
+
+    fun stopEvilTwin() = viewModelScope.launch {
+        if (!RootShell.check()) { log("Root unavailable"); return@launch }
+        withContext(Dispatchers.IO) { com.cvehunter.exploit.WifiAttacks.stopEvilTwin() }
+        log("Evil twin stopped")
     }
 
     fun injectionCheck() = viewModelScope.launch {
