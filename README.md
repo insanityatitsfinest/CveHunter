@@ -10,8 +10,8 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
 - **Scanners**: Wi-Fi AP scan (WPA2/WPA3/WEP/WPS capability match), Bluetooth classic + BLE scan,
   TCP `/24` sweep with service banner grabbing.
 - **CVE search tab**: search 129 bundled entries by CVE ID, name or keyword; filter by surface
-  (Wi-Fi / Bluetooth / BLE / Network) and severity; open the NVD page; one-tap **Hunt** runs the
-  entry's probe on every scanned device that matches its service.
+  (Wi-Fi / Bluetooth / BLE / Network) and severity; open the NVD page; one-tap **Exploit** runs the
+  entry's attack on every scanned device that matches its service.
 - **Multi-protocol discovery**: SSDP + mDNS from the app; nmap UDP broadcast scripts and IPv6 NDP
   sweep with root.
 - **CVE database (5 seed files, merged)**: `cve_database.json` (core), `cve_db_wifi.json` (44
@@ -25,12 +25,28 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
   check, CVE-2023-52160 rogue-AP tool check, evil twin, DNS MITM.
 - **Bluetooth**: BlueBorne SDP/L2CAP triage, BleedingBit l2ping ladder, generic L2CAP reachability
   ladder (BlueBorne Linux, BleedingTooth, BadBluetooth, BlueFrag), KNOB key-size watch (`btmon`),
-  HID service check for CVE-2023-45866, phone stack self-check (Android patch, kernel config,
-  BlueZ version, `ClassicBondedOnly`).
+  HID keystroke injection for CVE-2023-45866 (`hid_inject.py`), phone stack self-check (Android
+  patch, kernel config, BlueZ version, `ClassicBondedOnly`).
 - **BLE**: GATT audit without bonding (unauthenticated read/write count, TI OAD `f000ffc0`,
   Fast Pair `FE2C`, vendor UUIDs) and GATT fuzzer with connection-loss crash oracle.
 - **Capture viewer**: in-app pcap parser. **HTML report**: share via FileProvider.
-- **Tools button**: lists which NetHunter/Termux/Kali tools are installed.
+- **Tools button**: lists which NetHunter/Termux/Kali tools are installed. **Setup exploits** button:
+  writes `hid_inject.py` and clones `dragonslayer`, `fragattacks` and `reblog` into the chroot.
+
+## Exploitation (what the Exploit button actually runs)
+
+- **Shellshock (CVE-2014-6271)**: runs `id; uname -a` on the target through the CGI header and prints the command output.
+- **Heartbleed (CVE-2014-0160)**: dumps up to 16 KiB of server memory per call into `heartbleed_leak.bin`.
+- **WPA/WPA2 (KRACK entries)**: PMKID capture, else deauth + 4-way handshake capture, then `hashcat -m 22000`
+  (or `aircrack-ng -w`) with `/sdcard/cvehunter/wordlist.txt` or `rockyou.txt`; prints the passphrase when cracked.
+- **WEP / WPS**: ARP-replay IV capture + `aircrack-ng`; `reaver` PIN run.
+- **CVE-2023-52160**: starts a rogue enterprise AP (`eaphammer --creds` or `hostapd-mana`) and prints captured MSCHAPv2 credentials.
+- **Dragonblood (CVE-2019-9494..9499)**: checks WPA3/SAE and runs `dragonslayer` when installed.
+- **CVE-2023-45866**: runs the bundled `hid_inject.py` as root: connects to the target's HID control/interrupt
+  L2CAP channels without pairing and types `id; uname -a` (needs BlueZ, e.g. Kali chroot + USB BT adapter).
+- **BLE (SweynTooth, TI OAD, Airoha RACE, WhisperPair)**: GATT audit/fuzz with unauthenticated access and
+  connection-loss oracles.
+- **EternalBlue (MS17-010)**: nmap NSE confirmation (`smb-vuln-ms17-010`); full exploit needs Metasploit on a PC.
 
 ## What each CVE entry can do from the phone
 
@@ -64,6 +80,7 @@ CveHunter/
         ├── assets/cve_db_bluetooth.json  # classic Bluetooth CVEs
         ├── assets/cve_db_braktooth.json  # BrakTooth CVEs
         ├── assets/cve_db_ble.json        # BLE CVEs
+        ├── assets/hid_inject.py          # CVE-2023-45866 HID keystroke injector
         ├── res/values/strings.xml
         ├── res/xml/file_paths.xml
         └── java/com/cvehunter/
@@ -76,7 +93,7 @@ CveHunter/
             ├── capture/PcapParser.kt
             ├── report/HtmlReport.kt
             ├── discover/{UdpDiscovery,RootNeighborScanner}.kt
-            ├── root/{RootShell,RootExploits,RootMitm,ToolBox}.kt
+            ├── root/{RootShell,RootExploits,RootMitm,ToolBox,PocInstaller}.kt
             └── exploit/
                 ├── ExploitEngine.kt
                 ├── TermuxBridge.kt
@@ -107,8 +124,8 @@ Built with Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.20. Run on a physical device (emu
    for injection and for Bluetooth HCI tools.
 3. Install tools in the NetHunter terminal / Kali chroot (or Termux):
    `apt install aircrack-ng hcxtools hcxdumptool hashcat reaver hostapd dnsmasq nmap dsniff tcpdump bluez bluez-tools btmon`
-   Rogue AP tools: `hostapd-mana` or `eaphammer`. Optional: `dragonslayer` (github.com/vanhoefm/dragonslayer),
-   `fragattack.py` (github.com/vanhoefm/fragattacks).
+   Rogue AP tools: `hostapd-mana` or `eaphammer`. Then tap **Setup exploits** in the app to write
+   `hid_inject.py` and clone `dragonslayer`, `fragattacks` and `reblog`.
 4. The app finds tools in NetHunter terminal (`/data/data/com.offsec.nhterm/files/usr/bin`), Termux,
    and the Kali chroot (`/data/local/nhsystem/kali-arm64`), and wraps chroot tools with `chroot`.
 5. Android releases the internal BT controller only when the Bluetooth stack is stopped; for
@@ -118,9 +135,10 @@ Built with Gradle 8.7 + AGP 8.5.2 + Kotlin 2.0.20. Run on a physical device (emu
 ## Use
 
 1. Grant location + Bluetooth permissions.
-2. **Scan Wi-Fi**, **Scan BT**, **Sweep /24**, **Discover all**. Tap **Tools** to see installed tools.
+2. **Scan Wi-Fi**, **Scan BT**, **Sweep /24**, **Discover all**. Tap **Tools** to see installed tools
+   and **Setup exploits** to install the PoC tools.
 3. Open **CVE search**: type e.g. `KRACK`, `BlueBorne`, `CVE-2023-45866`, `WPA3`, `SweynTooth`,
-   filter by Wi-Fi / Bluetooth / BLE, tap **Hunt** to run the probe on matching devices, or **NVD**
+   filter by Wi-Fi / Bluetooth / BLE, tap **Exploit** to run the attack on matching devices, or **NVD**
    for details.
 4. Or tap **Inspect** on a device: fingerprint it, run probes, fuzz, root actions.
 5. **Capture 15s** -> view parsed packets. **DNS MITM** -> ARP-spoof a target -> **MITM log**.
@@ -133,6 +151,11 @@ Bump `"version"` in each changed file. Malformed files are rejected; unknown `ex
 
 ## Limits
 
+- Full exploits exist only where the attack radio can do it: WEP, WPS, WPA/WPA2 offline crack, rogue enterprise AP,
+  Shellshock RCE, Heartbleed memory leak, BLE GATT attacks, and HID injection with a BlueZ-capable adapter.
+- BlueBorne/BleedingTooth/BadBluetooth/BlueFrag still stop at L2CAP reachability; the crafted kernel payload is not
+  shipped. Kr00k and FragAttacks capture and guide (zero-key decryption and the fragattack suite are manual).
+- BrakTooth, SweynTooth Link Layer, KNOB, BIAS and BLURtooth need modified controller firmware or a dedicated radio.
 - Active Wi-Fi attacks need monitor-mode injection; verify with **Check injection** first.
 - KRACK and FragAttacks testers need modified Linux drivers; on the phone the app captures and
   guides, the full test suite runs best in the Kali chroot with a supported USB adapter.
