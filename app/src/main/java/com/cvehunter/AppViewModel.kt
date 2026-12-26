@@ -55,7 +55,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _busy = MutableStateFlow<String?>(null)
     val busy: StateFlow<String?> = _busy
 
-    /** Message shown in a banner at the top (crash warning). */
+    /** Message shown in a banner at the top (crash warning, blocked attack reason). */
     internal val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice
 
@@ -101,6 +101,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal fun log(msg: String) {
         _log.value = (listOf(msg) + _log.value).take(200)
         LogStore.append(app, msg)
+    }
+
+    /** Shows the red banner when an attack was blocked (no target, internal chip, failed pre-flight, no root). */
+    internal fun alertIfBlocked(outcome: String) {
+        val line = outcome.lineSequence().firstOrNull {
+            it.contains("STOPPED:") || it.contains("FAIL:") || it.contains("FAILED:") ||
+                it.trim().startsWith("Needs root")
+        } ?: return
+        _notice.value = line.trim().take(400)
     }
 
     /** Saves devices + results to disk after a short pause (debounced). */
@@ -260,6 +269,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             scheduleSave()
             log(if (r.success) "✔ ${r.cveId} @ ${r.device}: ${r.outcome}"
                 else "✘ ${r.cveId} @ ${r.device}: ${r.outcome}")
+            alertIfBlocked(r.outcome)
         }
     }
 
@@ -269,7 +279,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun hunt(entry: CveEntry) = launchTask("Exploiting ${entry.id}") {
         val targets = _devices.value.values.filter { CveMatcher.matchesEntry(it, entry) }
         if (targets.isEmpty()) {
-            log("Hunt ${entry.id}: no scanned device matches service '${entry.service}'. Run Scan Wi-Fi / Scan BT / Sweep first.")
+            val msg = "Nothing ran for ${entry.id}: no scanned device matches '${entry.service}'. " +
+                "Run Scan Wi-Fi (or Scan BT / Sweep /24 / Discover all) first, then tap Exploit again."
+            _notice.value = msg
+            log(msg)
             return@launchTask
         }
         log("Exploit ${entry.id} on ${targets.size} device(s) …")
@@ -280,6 +293,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _results.value = _results.value + r
             scheduleSave()
             log((if (r.success) "✔ " else "· ") + "${r.cveId} @ ${r.device}: ${r.outcome.take(400)}")
+            alertIfBlocked(r.outcome)
         }
         log("Exploit ${entry.id} finished")
     }
