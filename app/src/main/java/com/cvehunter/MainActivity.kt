@@ -129,6 +129,7 @@ private fun DevicesPane(
             OutlinedButton(onClick = { vm.checkDbUpdate(force = true) }) { Text("Update DB") }
             OutlinedButton(onClick = { vm.injectionCheck() }) { Text("Check injection") }
             OutlinedButton(onClick = { vm.toolReport() }) { Text("Tools") }
+            OutlinedButton(onClick = { vm.setupExploits() }) { Text("Setup exploits") }
         }
         Spacer(Modifier.height(4.dp))
 
@@ -267,7 +268,7 @@ fun CveSearchPane(vm: AppViewModel) {
                 FilterChip(selected = sev == s, onClick = { sev = s }, label = { Text(s) })
             }
         }
-        Text("${filtered.size} of ${all.size} entries shown — tap Hunt to probe every matching scanned device",
+        Text("${filtered.size} of ${all.size} entries shown — tap Exploit to run its attack on every matching scanned device",
             style = MaterialTheme.typography.labelSmall)
 
         if (filtered.isEmpty()) {
@@ -306,7 +307,7 @@ fun CveCard(c: CveEntry, vm: AppViewModel) {
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(onClick = { vm.hunt(c) }) { Text("Hunt") }
+                Button(onClick = { vm.hunt(c) }) { Text("Exploit") }
                 OutlinedButton(onClick = { openNvd(ctx, c.id) }) { Text("NVD") }
             }
             if (open) {
