@@ -55,12 +55,12 @@ object CapabilityCheck {
 
         // ---------- Wi-Fi radio ----------
         sb.append("\n== Wi-Fi hardware ==\n")
-        val devs = RootShell.exec("iw dev 2>/dev/null | grep -E 'Interface|type' ", 8).trim()
+        val devs = ToolBox.iw("dev 2>/dev/null | grep -E 'Interface|type'", 8).trim()
         sb.append("Interfaces: ${devs.replace('\n', ' ').ifEmpty { "(none)" }}\n")
         val driver = RootShell.exec("basename \$(readlink -f /sys/class/net/$iface/device/driver 2>/dev/null) 2>/dev/null", 5).trim()
         val pci = RootShell.exec("cat /sys/class/net/$iface/device/vendor /sys/class/net/$iface/device/device 2>/dev/null | tr '\\n' ' '", 5).trim()
         sb.append("Chip driver: ${driver.ifEmpty { "?" }}${if (pci.isNotEmpty()) " (ids $pci)" else ""}\n")
-        val iwPhy = RootShell.exec("iw phy 2>/dev/null", 10)
+        val iwPhy = ToolBox.iw("phy 2>/dev/null", 10)
         val modes = iwPhy.lines().filter { it.trim().startsWith("* ") && it.trim().length < 30 }
             .map { it.trim().removePrefix("* ").trim() }.distinct()
         val monitorCap = Regex("(?m)^[ \\t]*\\* monitor[ \\t]*$").containsMatchIn(iwPhy)
