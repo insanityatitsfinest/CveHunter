@@ -59,6 +59,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal val _notice = MutableStateFlow<String?>(null)
     val notice: StateFlow<String?> = _notice
 
+    /** Result text shown under a CVE row. Key: "dev|<deviceId>|<cveId>" or "cve|<cveId>". */
+    internal val _feedback = MutableStateFlow<Map<String, String>>(emptyMap())
+    val feedback: StateFlow<Map<String, String>> = _feedback
+
     /** Adapter bar: active Wi-Fi, Bluetooth, ESP32, HackRF. */
     internal val _adapters = MutableStateFlow("Adapters: checking…")
     val adapters: StateFlow<String> = _adapters
@@ -112,6 +116,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = line.trim().take(400)
     }
 
+    /** Sets or clears the result text under one CVE row. */
+    internal fun setFeedback(key: String?, text: String?) {
+        if (key == null) return
+        val cur = _feedback.value.toMutableMap()
+        if (text == null) cur.remove(key) else cur[key] = text
+        _feedback.value = cur
+    }
+
+    /** First useful line of an attack outcome: blocked reason first, else the first non-empty line. */
+    internal fun briefOutcome(outcome: String): String {
+        val lines = outcome.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+        val line = lines.firstOrNull {
+            it.contains("STOPPED:") || it.contains("FAIL:") || it.contains("FAILED:") ||
+                it.startsWith("Needs root") || it.startsWith("Error:")
+        } ?: lines.firstOrNull() ?: "(no output)"
+        return line.take(400)
+    }
+
     /** Saves devices + results to disk after a short pause (debounced). */
     private fun scheduleSave() {
         saveJob?.cancel()
@@ -124,13 +146,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Runs one long task at a time: busy banner, crash flag, wake lock, error catch, save. */
-    internal fun launchTask(label: String, block: suspend () -> Unit) = viewModelScope.launch {
+    internal fun launchTask(label: String, feedbackKey: String? = null, block: suspend () -> Unit) = viewModelScope.launch {
         if (_busy.value != null) {
-            log("Busy: ${_busy.value}. Wait for it to finish.")
+            val msg = "Busy: ${_busy.value}. Wait for it to finish."
+            setFeedback(feedbackKey, msg)
+            log(msg)
             return@launch
         }
         val started = System.currentTimeMillis()
         _busy.value = label
+        setFeedback(feedbackKey, "Running: $label")
         CrashGuard.start(app, label)
         TaskService.start(app, label)
         log("▶ $label")
@@ -143,12 +168,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         try {
             block()
         } catch (t: Throwable) {
-            log("Error: ${t.javaClass.simpleName}: ${t.message}")
+            val msg = "Error: ${t.javaClass.simpleName}: ${t.message}"
+            setFeedback(feedbackKey, msg)
+            log(msg)
         } finally {
             ticker.cancel()
             _busy.value = null
             CrashGuard.clear(app)
             TaskService.stop(app)
+            if (feedbackKey != null && _feedback.value[feedbackKey]?.startsWith("Running:") == true) {
+                setFeedback(feedbackKey, "$label finished — open the Activity log for the output.")
+            }
             log("■ Finished: $label (${(System.currentTimeMillis() - started) / 1000}s)")
             scheduleSave()
         }
@@ -263,12 +293,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exploit(id: String, match: CveMatch) {
         val d = _devices.value[id] ?: return
-        launchTask("Running ${match.cve.id} on ${d.name ?: d.address}") {
+        val key = "dev|$id|${match.cve.id}"
+        launchTask("Running ${match.cve.id} on ${d.name ?: d.address}", key) {
             val r = engine.run(d, match) { msg -> log(msg) }
             _results.value = _results.value + r
             scheduleSave()
             log(if (r.success) "✔ ${r.cveId} @ ${r.device}: ${r.outcome}"
                 else "✘ ${r.cveId} @ ${r.device}: ${r.outcome}")
+            setFeedback(key, briefOutcome(r.outcome))
             alertIfBlocked(r.outcome)
         }
     }
@@ -276,16 +308,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- CVE hunt + tools ----------
 
     /** Run one CVE entry's attack against every scanned device that matches its service. */
-    fun hunt(entry: CveEntry) = launchTask("Exploiting ${entry.id}") {
+    fun hunt(entry: CveEntry) = launchTask("Exploiting ${entry.id}", "cve|${entry.id}") {
+        val key = "cve|${entry.id}"
         val targets = _devices.value.values.filter { CveMatcher.matchesEntry(it, entry) }
         if (targets.isEmpty()) {
             val msg = "Nothing ran for ${entry.id}: no scanned device matches '${entry.service}'. " +
                 "Run Scan Wi-Fi (or Scan BT / Sweep /24 / Discover all) first, then tap Exploit again."
             _notice.value = msg
+            setFeedback(key, msg)
             log(msg)
             return@launchTask
         }
         log("Exploit ${entry.id} on ${targets.size} device(s) …")
+        val sb = StringBuilder()
         for ((i, d) in targets.withIndex()) {
             _busy.value = "Exploiting ${entry.id} — target ${i + 1}/${targets.size}: ${d.name ?: d.address}"
             log("→ ${d.name ?: d.address} (${d.kind})")
@@ -293,6 +328,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _results.value = _results.value + r
             scheduleSave()
             log((if (r.success) "✔ " else "· ") + "${r.cveId} @ ${r.device}: ${r.outcome.take(400)}")
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append("${d.name ?: d.address}: ${briefOutcome(r.outcome)}")
+            setFeedback(key, sb.toString().take(400))
             alertIfBlocked(r.outcome)
         }
         log("Exploit ${entry.id} finished")
