@@ -36,11 +36,18 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
   caps), USB Bluetooth controllers (`hciconfig up`), and an ESP32 board with Marauder firmware on a USB serial
   port (`/dev/ttyUSB*` or `/dev/ttyACM*`, 115200 baud). It brings an external USB Wi-Fi adapter up as `mon0`, selects
   it (all Wi-Fi attacks then use it through `RootExploits.monitorSafeIface()`), saves the selections, and reports the
-  result. **ESP32 scan** sends `scanap` + `listap` to the ESP32 Marauder and prints the AP list.
+  result. It first loads USB Wi-Fi kernel modules (`modprobe`/`insmod` for `mt76x2u`, `ath9k_htc`, `rt2800usb`,
+  `88XXau`), finds USB Wi-Fi chips by USB ID even when no interface exists yet, copies missing MediaTek firmware
+  (`mt7662u.bin`, `mt7662u_rom_patch.bin`) from the Kali chroot and points the kernel firmware loader to it, then
+  rebinds the USB device and shows the `dmesg` lines when no interface appears. **ESP32 scan** sends `scanap` +
+  `listap` to the ESP32 Marauder and prints the AP list.
 - **Internal Wi-Fi guard**: monitor mode, frame injection and AP mode are refused on the internal Wi-Fi chip, because
   this crashed the whole phone (kernel/driver bug). Those attacks return `STOPPED: the internal Wi-Fi chip can crash
   the whole phone...` until a USB OTG Wi-Fi adapter is attached and selected with **Adapters**. Capture and ARP spoof
   keep using the interface with the default route (`RootExploits.managedIface()`).
+- **Per-row result**: tapping a CVE row (or the Exploit button on a CVE card) shows `Running: ...` and then the
+  result or block reason in a box directly under that CVE row, and also in the red banner at the top when the
+  attack is blocked.
 - **Progress banner**: while an exploit, hunt or tool runs, a progress bar and a `Working: <task> (Ns)` line show
   under the tabs with elapsed seconds; Exploit buttons are disabled until the task finishes. Only one long task runs
   at a time (extra taps log `Busy: ...`). Errors are caught and logged instead of closing the app.
