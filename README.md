@@ -37,6 +37,9 @@ fingerprints services, matches known CVEs, and runs PoC probes. Exploit order:
   port (`/dev/ttyUSB*` or `/dev/ttyACM*`, 115200 baud). It brings the best Wi-Fi adapter up as `mon0`, selects it
   (all Wi-Fi attacks then use it through `RootExploits.wifiIface()`), saves the selections, and reports the result.
   **ESP32 scan** sends `scanap` + `listap` to the ESP32 Marauder and prints the AP list.
+- **Progress banner**: while an exploit, hunt or tool runs, a progress bar and a `Working: <task> (Ns)` line show
+  under the tabs with elapsed seconds; Exploit buttons are disabled until the task finishes. Only one long task runs
+  at a time (extra taps log `Busy: ...`). Errors are caught and logged instead of closing the app.
 - **Capabilities button**: checks the kernel config (cfg80211/mac80211, nl80211 testmode, Bluetooth/HIDP, raw sockets,
   NAT, USB OTG), the Wi-Fi driver (`iw phy`: monitor, AP, 5/6 GHz), runs a real injection test
   (`aireplay-ng --test mon0`), lists USB devices and Bluetooth HCI controllers (`hciconfig`), and ends with a
@@ -94,6 +97,7 @@ BLE controller (e.g. nRF52). The app never claims a CVE is exploitable without i
 CveHunter/
 ├── settings.gradle.kts
 ├── build.gradle.kts
+├── .github/workflows/release-apk.yml
 └── app/
     ├── build.gradle.kts
     └── src/main/
