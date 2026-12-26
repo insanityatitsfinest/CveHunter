@@ -65,6 +65,43 @@ object ToolBox {
         return "chroot $root ${p.removePrefix(root)}"
     }
 
+    /** Result of the injection test: ok=true when aireplay-ng reports working injection. */
+    data class InjectionResult(val ok: Boolean, val text: String, val why: String)
+
+    /**
+     * Runs aireplay-ng --test mon0 on a few busy channels. The test needs an AP that answers probe
+     * requests on the current channel, so set the channel first. Returns the output of every try.
+     */
+    fun injectionTest(base: String? = null, channels: List<Int> = listOf(6, 1, 11), secondsPerChannel: Int = 12): InjectionResult {
+        val ap = cmd("aireplay-ng") ?: return InjectionResult(false, "", "aireplay-ng is not installed")
+        val iw = iwCmd()
+        var lastOut = ""
+        val sb = StringBuilder()
+        for (ch in channels) {
+            var set = RootShell.exec("$iw dev mon0 set channel $ch 2>&1", 5).trim()
+            if (set.isNotEmpty() && base != null) {
+                // Another interface on the same radio can block the channel change: bring it down.
+                RootShell.exec("ip link set $base down 2>&1", 5)
+                set = RootShell.exec("$iw dev mon0 set channel $ch 2>&1", 5).trim()
+            }
+            val raw = RootShell.exec("$ap --test mon0 2>&1", secondsPerChannel)
+            RootShell.exec("pkill -f '[a]ireplay-ng' 2>/dev/null", 4)
+            val out = raw.replace(Regex("\\[timeout after \\d+s]"), "").trim()
+            lastOut = out
+            sb.append("channel $ch${if (set.isNotEmpty()) " (channel change failed: ${set.take(80)})" else ""}: ${out.ifEmpty { "(no output)" }}\n")
+            if (out.contains("Injection is working", true) || out.contains("30/30")) {
+                if (base != null) RootShell.exec("ip link set $base up 2>&1", 5)
+                return InjectionResult(true, sb.toString().trim(), "Injection is working")
+            }
+        }
+        if (base != null) RootShell.exec("ip link set $base up 2>&1", 5)
+        val lines = lastOut.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains("Trying broadcast probe requests") }
+        val why = lines.firstOrNull {
+            it.contains("No AP", true) || it.contains("NOT working", true) || it.contains("fail", true) || it.contains("error", true)
+        } ?: lines.lastOrNull() ?: "no AP answered the probe requests on channels ${channels.joinToString(", ")}"
+        return InjectionResult(false, sb.toString().trim(), why)
+    }
+
     /** Run iw with args from Android bins, NetHunter/Termux, or the Kali chroot. */
     fun iw(args: String, timeoutSec: Int = 8): String = RootShell.exec("${iwCmd()} $args 2>&1", timeoutSec)
 
