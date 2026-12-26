@@ -101,27 +101,57 @@ object ToolBox {
         return Triple(b, freq, ch)
     }
 
-    /** Real injection test: send 5 deauth frames to an AP found by a scan. */
-    private fun deauthTest(iw: String, ap: String, base: String?): Pair<String, Boolean> {
-        val t = scanTarget(iw, base) ?: return "deauth test: no AP found by scan\n" to false
+    /** Result of the deauth check, with the frame count that aireplay-ng reported. */
+    private data class DeauthOutcome(val text: String, val ok: Boolean, val why: String)
+
+    /**
+     * Real injection round: send [rounds] broadcast deauth loops to an AP found by a scan.
+     * aireplay-ng prints one "Sending DeAuth ... to broadcast" line per loop and sends 128
+     * frames per loop. ok=true only when aireplay-ng exited 0 and reported at least one loop.
+     */
+    private fun deauthTest(iw: String, ap: String, base: String?, rounds: Int = 5): DeauthOutcome {
+        val t = scanTarget(iw, base) ?: return DeauthOutcome(
+            "deauth test: no AP found by scan\n", false, "no AP found by scan")
         val (bssid, _, ch) = t
         RootShell.exec("$iw dev mon0 set channel $ch 2>&1", 5)
-        val raw = RootShell.exec("$ap --deauth 5 -a $bssid mon0 2>&1", 12)
+        val raw = RootShell.exec("$ap --deauth $rounds -a $bssid mon0 2>&1; echo \"exit=\$?\"", 12)
         RootShell.exec("pkill -f '[a]ireplay-ng' 2>/dev/null", 4)
-        val out = raw.replace(Regex("\\[timeout after \\d+s]"), "").trim()
-        val sent = out.contains("deauth", true) || out.contains("Sending", true)
-        val bad = out.lines().any { l ->
-            listOf("error", "failed", "No such device", "Operation not supported", "Invalid", "not found").any { l.contains(it, true) }
+        val exit = Regex("(?m)^exit=(\\d+)\\s*$").find(raw)?.groupValues?.get(1)?.toIntOrNull()
+        val exited = exit?.toString() ?: "none (timeout or killed)"
+        val out = raw.replace(Regex("(?m)^exit=\\d+\\s*$"), "")
+            .replace(Regex("\\[timeout after \\d+s]"), "").trim()
+        val lines = out.split('\n', '\r').map { it.trim() }.filter { it.isNotEmpty() }
+        // Broadcast lines look like: Sending DeAuth (code 7) to broadcast -- BSSID: [xx:..]
+        val sentRounds = lines.count {
+            it.contains("Sending", true) && it.contains("DeAuth", true) && it.contains("to broadcast", true)
         }
-        val ok = sent && !bad
-        val head = out.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "(no output)"
-        return "deauth test ch $ch -> $bssid: ${if (ok) "SENDING OK" else "FAILED"} ($head)\n${out.take(500)}\n" to ok
+        val frames = sentRounds * 128
+        val bad = lines.firstOrNull { l ->
+            listOf("error", "failed", "No such device", "Operation not supported", "Invalid", "not found")
+                .any { l.contains(it, true) }
+        }
+        val timedOut = raw.contains("[timeout after")
+        val ok = exit == 0 && sentRounds > 0 && !timedOut && bad == null
+        val head = "deauth test ch $ch -> $bssid"
+        val status = when {
+            ok -> "$head: aireplay-ng reported $sentRounds broadcast rounds = $frames frames (128 per round), exit 0: OK"
+            sentRounds > 0 -> "$head: FAILED, exit $exited after $sentRounds sending rounds (exact frame count unknown)"
+            else -> "$head: FAILED, 0 frames reported sent (exit $exited${if (timedOut) ", timeout" else ""})"
+        }
+        val why = when {
+            ok -> "sent $frames deauth frames ($sentRounds x 128 broadcast rounds, aireplay-ng exit 0)"
+            bad != null -> "deauth test: $bad"
+            sentRounds > 0 -> "deauth test: aireplay-ng exit $exited after $sentRounds sending rounds"
+            else -> "deauth test: 0 frames reported sent (aireplay-ng exit $exited${if (timedOut) ", timeout" else ""})"
+        }
+        val shown = out.ifEmpty { "(no output)" }
+        return DeauthOutcome("$status\n${shown.take(500)}\n", ok, why)
     }
 
     /**
      * Runs aireplay-ng --test mon0 on a few busy channels. The test needs an AP that answers probe
      * requests on the current channel, so set the channel first. If probes get no answer, it runs a
-     * real injection test: scan for an AP and send 5 deauth frames to it. Returns every output.
+     * real injection test: scan for an AP and send 5 broadcast deauth loops to it. Returns every output.
      */
     fun injectionTest(base: String? = null, channels: List<Int> = listOf(6, 1, 11), secondsPerChannel: Int = 12): InjectionResult {
         val ap = cmd("aireplay-ng") ?: return InjectionResult(false, "", "aireplay-ng is not installed")
@@ -145,16 +175,16 @@ object ToolBox {
                 return InjectionResult(true, sb.toString().trim(), "Injection is working")
             }
         }
-        // Probe requests got no answer: send 5 real deauth frames to the first AP from a scan.
-        val (deauthOut, deauthOk) = deauthTest(iw, ap, base)
-        sb.append(deauthOut)
+        // Probe requests got no answer: send 5 broadcast deauth loops to the first AP from a scan.
+        val d = deauthTest(iw, ap, base)
+        sb.append(d.text)
         if (base != null) RootShell.exec("ip link set $base up 2>&1", 5)
-        if (deauthOk) return InjectionResult(true, sb.toString().trim(), "deauth frames sent (probe requests got no answer)")
+        if (d.ok) return InjectionResult(true, sb.toString().trim(), "${d.why} (probe requests got no answer)")
         val lines = lastOut.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.contains("Trying broadcast probe requests") }
-        val why = lines.firstOrNull {
+        val probeWhy = lines.firstOrNull {
             it.contains("No AP", true) || it.contains("NOT working", true) || it.contains("fail", true) || it.contains("error", true)
         } ?: lines.lastOrNull() ?: "no AP answered the probe requests on channels ${channels.joinToString(", ")}"
-        return InjectionResult(false, sb.toString().trim(), why)
+        return InjectionResult(false, sb.toString().trim(), "$probeWhy; ${d.why}")
     }
 
     /** Run iw with args from Android bins, NetHunter/Termux, or the Kali chroot. */
