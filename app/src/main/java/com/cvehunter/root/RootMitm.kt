@@ -22,8 +22,9 @@ object RootMitm {
         RootShell.exec("echo 1 > /proc/sys/net/ipv4/ip_forward", 5)
         RootShell.exec("pkill dnsmasq 2>/dev/null; pkill -f 'dnsmasq.*--port=53' 2>/dev/null", 5)
         val addrArgs = overrides.entries.joinToString(" ") { (host, ip) -> "--address=/$host/$ip" }
+        val dm = ToolBox.cmd("dnsmasq") ?: "dnsmasq"
         val out = RootShell.exec(
-            "nohup dnsmasq --port=53 --no-resolv --server=$dnsServer " +
+            "nohup $dm --port=53 --no-resolv --server=$dnsServer " +
                 "--listen-address=0.0.0.0 $addrArgs --log-queries > $LOG 2>&1 & " +
                 "sleep 1; pgrep -af dnsmasq",
             10)
